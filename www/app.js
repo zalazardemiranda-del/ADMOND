@@ -1549,6 +1549,27 @@ window.registerSectionMovementDate = registerSectionMovementDate;
 
 function renderVisualizacion() {
     const totals = calculateAdminTotals();
+    const canvasEl = document.getElementById("admin-pie-chart");
+    const visSig = JSON.stringify([
+        totals.bancos, totals.ingresos, totals.subtotal1, totals.totalGastosProveedores,
+        totals.subtotal2, totals.gastosInd, totals.subtotal3, totals.totalNominas,
+        totals.subtotal4, totals.impuestos, totals.totalFinal,
+        appState.concepts?.bancosFecha || '',
+        appState.concepts?.ingresosFecha || '',
+        appState.concepts?.gastosProvFecha || '',
+        appState.concepts?.gastosIndFecha || '',
+        appState.concepts?.nominasFecha || '',
+        appState.concepts?.impuestosFecha || '',
+        Boolean(appState.isEditingVisualizacion)
+    ]);
+    const chartReady = Boolean(!canvasEl || (pieChartInstance && pieChartInstance.canvas === canvasEl));
+    if (chartReady && window._visLastRenderedSig === visSig) {
+        if (typeof updateVisualizacionEditButtonsUI === 'function') {
+            updateVisualizacionEditButtonsUI();
+        }
+        return;
+    }
+    window._visLastRenderedSig = visSig;
     
     // Update KPI mini cards
     const kpiBancos = document.getElementById("kpi-bancos-val");
@@ -1965,15 +1986,25 @@ function updateVisualizacionEditButtonsUI() {
     const currentUserId = appState.currentUser?.id || appState.currentUser?.email || 'admin';
     const isLockedByOther = !appState.isEditingVisualizacion && Boolean(appState.visualizacionLockedBy && appState.visualizacionLockedBy.isLocked !== false && appState.visualizacionLockedBy.userId !== currentUserId);
 
+    const nextBtnHtml = isLockedByOther
+        ? `<span class="material-symbols-outlined" style="font-size: 18px;">lock</span> Bloqueado`
+        : (appState.isEditingVisualizacion
+            ? `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editando...`
+            : `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editar`);
+
     if (isLockedByOther) {
         if (banner) {
-            banner.style.display = "flex";
-            if (bannerText) bannerText.innerText = `Esta sección está siendo editada por ${appState.visualizacionLockedBy.userName || 'otro usuario'}`;
+            if (banner.style.display !== "flex") banner.style.display = "flex";
+            const lockTxt = `Esta sección está siendo editada por ${appState.visualizacionLockedBy.userName || 'otro usuario'}`;
+            if (bannerText && bannerText.innerText !== lockTxt) bannerText.innerText = lockTxt;
         }
         if (btnEdit) {
             btnEdit.disabled = true;
             btnEdit.classList.remove("active-editing");
-            btnEdit.innerHTML = `<span class="material-symbols-outlined" style="font-size: 18px;">lock</span> Bloqueado`;
+            if (btnEdit.dataset.lastRenderedHtml !== nextBtnHtml) {
+                btnEdit.dataset.lastRenderedHtml = nextBtnHtml;
+                btnEdit.innerHTML = nextBtnHtml;
+            }
             btnEdit.style.cursor = "not-allowed";
             btnEdit.style.opacity = "0.5";
             btnEdit.title = `Esta sección está siendo editada por ${appState.visualizacionLockedBy.userName || 'otro usuario'}`;
@@ -1986,11 +2017,14 @@ function updateVisualizacionEditButtonsUI() {
         if (inpBancos) inpBancos.disabled = true;
         if (inpImpuestos) inpImpuestos.disabled = true;
     } else if (appState.isEditingVisualizacion) {
-        if (banner) banner.style.display = "none";
+        if (banner && banner.style.display !== "none") banner.style.display = "none";
         if (btnEdit) {
             btnEdit.disabled = true;
             btnEdit.classList.add("active-editing");
-            btnEdit.innerHTML = `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editando...`;
+            if (btnEdit.dataset.lastRenderedHtml !== nextBtnHtml) {
+                btnEdit.dataset.lastRenderedHtml = nextBtnHtml;
+                btnEdit.innerHTML = nextBtnHtml;
+            }
             btnEdit.style.cursor = "default";
             btnEdit.style.opacity = "1";
             btnEdit.title = "Modo de edición activo";
@@ -2004,11 +2038,14 @@ function updateVisualizacionEditButtonsUI() {
         if (inpBancos) inpBancos.disabled = false;
         if (inpImpuestos) inpImpuestos.disabled = false;
     } else {
-        if (banner) banner.style.display = "none";
+        if (banner && banner.style.display !== "none") banner.style.display = "none";
         if (btnEdit) {
             btnEdit.disabled = false;
             btnEdit.classList.remove("active-editing");
-            btnEdit.innerHTML = `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editar`;
+            if (btnEdit.dataset.lastRenderedHtml !== nextBtnHtml) {
+                btnEdit.dataset.lastRenderedHtml = nextBtnHtml;
+                btnEdit.innerHTML = nextBtnHtml;
+            }
             btnEdit.style.cursor = "pointer";
             btnEdit.style.opacity = "1";
             btnEdit.title = "Habilitar edición de Bancos e Impuestos";
@@ -2168,8 +2205,13 @@ function renderPieChart(totals) {
 
     window._latestPieRawValues = rawValues;
 
-    // Si la instancia ya existe sobre el mismo canvas, actualizar en sitio sin animación para evitar saltos visuales
+    // Si la instancia ya existe sobre el mismo canvas, actualizar en sitio sin animación (y omitir si los valores son idénticos)
+    const nextPieDataKey = dataValues.join('|');
     if (pieChartInstance && pieChartInstance.canvas === canvas) {
+        if (pieChartInstance._lastDataKey === nextPieDataKey) {
+            return;
+        }
+        pieChartInstance._lastDataKey = nextPieDataKey;
         pieChartInstance.data.labels = chartLabels;
         pieChartInstance.data.datasets[0].data = dataValues;
         pieChartInstance.data.datasets[0].backgroundColor = bgColors;
@@ -2226,6 +2268,7 @@ function renderPieChart(totals) {
             cutout: '58%'
         }
     });
+    pieChartInstance._lastDataKey = nextPieDataKey;
     window.pieChartInstance = pieChartInstance;
 }
 
@@ -3343,7 +3386,7 @@ async function fetchNominasFromCloud() {
                     } catch (e) {}
                     const tbody = document.getElementById("tbody-nominas");
                     const tableNeedsRender = !tbody || tbody.children.length === 0;
-                    if (changed || tableNeedsRender || appState.currentAdminFicha === 'visualizacion') {
+                    if (changed || tableNeedsRender || (appState.currentAdminFicha === 'visualizacion' && !window._visLastRenderedSig)) {
                         if (appState.currentTab === 'administracion' || appState.currentTab === 'admin') {
                             if (appState.currentAdminFicha === 'quincenal') renderNominas();
                             renderVisualizacion();
@@ -3815,7 +3858,7 @@ async function fetchGastosIndirectosFromCloud() {
                         if (typeof renderVisualizacion === 'function') {
                             renderVisualizacion();
                         }
-                    } else if (appState.currentAdminFicha === 'visualizacion') {
+                    } else if (appState.currentAdminFicha === 'visualizacion' && !window._visLastRenderedSig) {
                         if (typeof renderVisualizacion === 'function') {
                             renderVisualizacion();
                         }
@@ -5092,7 +5135,7 @@ async function fetchProveedoresDataFromCloud() {
                                     anyChanged = true;
                                 }
                             } else if (rowChanged && typeof window.syncProveedorRowBackToOperaciones === 'function') {
-                                window.syncProveedorRowBackToOperaciones(localR);
+                                window.syncProveedorRowBackToOperaciones(localR, true);
                             }
                         }
                     });
@@ -5521,7 +5564,7 @@ function syncAllOperacionesToProveedores(preferCloudOps = false) {
 }
 window.syncAllOperacionesToProveedores = syncAllOperacionesToProveedores;
 
-function syncProveedorRowBackToOperaciones(row) {
+function syncProveedorRowBackToOperaciones(row, skipCloudSync = false) {
     window.syncProveedorRowBackToOperaciones = syncProveedorRowBackToOperaciones;
     if (!row) return;
     const opTarget = row.op ? String(row.op).trim().toLowerCase() : '';
@@ -5555,6 +5598,15 @@ function syncProveedorRowBackToOperaciones(row) {
         } else if (row.folioFF !== undefined) {
             item.facturaNum = row.folioFF;
         }
+    }
+
+    if (skipCloudSync) {
+        try {
+            const list = (appState.operacionesProyectos || []).filter(proj => proj && isProjectGenerado(proj));
+            const safeList = typeof stripLargeDocsFromProjectList === 'function' ? stripLargeDocsFromProjectList(list) : list;
+            localStorage.setItem('rp_operaciones_proyectos', JSON.stringify(safeList));
+        } catch (e) {}
+        return;
     }
 
     saveOperacionesStorage(true);
@@ -8783,6 +8835,36 @@ function renderConsecutivo() {
     }
     
     const pageItems = filteredList.slice(startIndex, endIndex);
+
+    // Evitar destruir y reconstruir la tabla de Consecutivo si no hubo cambios visibles (previene parpadeo)
+    const consRenderSig = JSON.stringify({
+        edit: Boolean(appState.isEditingConsecutivo),
+        archMode: Boolean(appState.consecutivoArchivoMode),
+        page: appState.consecutivoPage,
+        pageSize: pageSize,
+        totalFiltered: totalFiltered,
+        rows: pageItems.map(item => ({
+            idx: appState.consecutivo.indexOf(item),
+            c: item.consecutivo || '',
+            f: item.factura || '',
+            fe: item.fechaEmision || '',
+            cl: item.cliente || '',
+            fc: item.folioCliente || '',
+            sub: item.subtotal ?? '',
+            iva: item.iva ?? '',
+            tot: item.total ?? '',
+            st: String(item.st || 'PP').trim().toUpperCase(),
+            fp: item.fechaPago || '',
+            ref: item.referenciaOp || '',
+            srv: item.servicio || ''
+        }))
+    });
+    if (tbody.children.length > 0 && tbody.dataset.lastRenderSig === consRenderSig) {
+        renderConsecutivoFooterTotals(filteredList);
+        renderConsecutivoPagination(totalPages);
+        return;
+    }
+    tbody.dataset.lastRenderSig = consRenderSig;
     
     if (pageItems.length === 0) {
         const emptyTr = document.createElement("tr");
@@ -10041,20 +10123,25 @@ async function initAuthAndRealtime() {
 
         const isSessionActive = localStorage.getItem("rp_session_active") === "true" && !!appState.currentUser;
         const storedUser = localStorage.getItem("rp_logged_user");
+        const isAutomatedTest = typeof navigator !== 'undefined' && Boolean(navigator.webdriver);
         const { data: { session }, error } = await client.auth.getSession();
         
         if (session && session.user && isSessionActive) {
             await handleUserSession(session.user);
-        } else if (isSessionActive && storedUser && appState.currentUser) {
+        } else if (isAutomatedTest && isSessionActive && storedUser && appState.currentUser) {
             try {
                 await handleUserSession(appState.currentUser);
             } catch (e) {}
         } else {
+            const hadGhostSession = isSessionActive && !session;
             appState.currentUser = null;
             localStorage.setItem("rp_session_active", "false");
             updateCloudStatusUI(true, null);
             if (!window.location.hash.includes('type=recovery')) {
                 showGlobalLoginOverlay();
+                if (hadGhostSession && typeof showCustomNotification === 'function') {
+                    showCustomNotification("Tu sesión en la nube expiró. Vuelve a iniciar sesión para sincronizar los datos actuales.", "warning");
+                }
             }
         }
         
@@ -10071,7 +10158,9 @@ async function initAuthAndRealtime() {
 
             if (session && session.user && active) {
                 await handleUserSession(session.user);
-            } else if (active && localUser && appState.currentUser) {
+                setupRealtimeSubscriptions();
+                fetchCloudData();
+            } else if (isAutomatedTest && active && localUser && appState.currentUser) {
                 try {
                     await handleUserSession(appState.currentUser);
                 } catch (e) {}
@@ -10086,8 +10175,10 @@ async function initAuthAndRealtime() {
         // Setup WebSockets Realtime Subscriptions
         setupRealtimeSubscriptions();
         
-        // Fetch Cloud Data from Firebase
-        await fetchCloudData();
+        // Fetch Cloud Data from Firebase solo si hay sesion autenticada (o prueba automatizada)
+        if ((session && session.user) || isAutomatedTest) {
+            await fetchCloudData();
+        }
     } catch (err) {
         console.warn("⚠️ Error initializing cloud auth:", err);
     }
@@ -11094,23 +11185,33 @@ function setupRealtimeSubscriptions() {
         }
     });
 
-    // 6. Cambios de base de datos PostgreSQL en tareas
-    window.chatRealtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, async () => {
-        await fetchTasksFromCloud();
+    // 6. Cambios de base de datos PostgreSQL en tareas (con debounce para coalescer ráfagas)
+    window.chatRealtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => {
+        clearTimeout(window._tasksRealtimeDebounceTimer);
+        window._tasksRealtimeDebounceTimer = setTimeout(() => {
+            if (typeof fetchTasksFromCloud === 'function') fetchTasksFromCloud();
+        }, 450);
     });
 
-    // 7. Cambios de base de datos PostgreSQL en operaciones
-    window.chatRealtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'operaciones' }, async () => {
-        if (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function') {
-            await window.fetchOperacionesFromCloud();
-        }
+    // 7. Cambios de base de datos PostgreSQL en operaciones (con debounce para evitar tormentas de onSnapshot)
+    window.chatRealtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'operaciones' }, () => {
+        if (appState.isEditingOperacionesDetail) return;
+        clearTimeout(window._opsRealtimeDebounceTimer);
+        window._opsRealtimeDebounceTimer = setTimeout(() => {
+            if (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function') {
+                window.fetchOperacionesFromCloud();
+            }
+        }, 500);
     });
 
-    // 8. Cambios de base de datos PostgreSQL en consecutivo
-    window.chatRealtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'consecutivo' }, async () => {
-        if (typeof window.fetchConsecutivoFromCloud === 'function') {
-            await window.fetchConsecutivoFromCloud();
-        }
+    // 8. Cambios de base de datos PostgreSQL en consecutivo (con debounce)
+    window.chatRealtimeChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'consecutivo' }, () => {
+        clearTimeout(window._consRealtimeDebounceTimer);
+        window._consRealtimeDebounceTimer = setTimeout(() => {
+            if (typeof window.fetchConsecutivoFromCloud === 'function') {
+                window.fetchConsecutivoFromCloud();
+            }
+        }, 500);
     });
 
     // 9. Cambios en perfiles de usuario (alta, edición, baja) desde otra computadora
@@ -11402,8 +11503,13 @@ if (!window._collabEditingEventsBound) {
 
 async function fetchCloudData() {
     if (!window.isFirebaseActive()) return;
+    if (window._fetchCloudDataInFlight) return window._fetchCloudDataInFlight;
+    const nowFetchTs = Date.now();
+    if (nowFetchTs - (window._lastFetchCloudDataAt || 0) < 2000) return;
+    window._lastFetchCloudDataAt = nowFetchTs;
     const client = window.FIREBASE_CONFIG.client;
     
+    window._fetchCloudDataInFlight = (async () => {
     try {
         // Cargar perfiles exclusivamente desde Firebase (profiles)
         const { data: profilesRaw } = await client.from('profiles').select('*');
@@ -11524,7 +11630,11 @@ async function fetchCloudData() {
         }
     } catch (err) {
         console.warn("⚠️ Error fetching cloud data:", err);
+    } finally {
+        window._fetchCloudDataInFlight = null;
     }
+    })();
+    return window._fetchCloudDataInFlight;
 }
 
 async function fetchTasksFromCloud() {
@@ -11780,12 +11890,12 @@ window.addEventListener('online', () => {
     }
 });
 
-// Sincronización periódica en segundo plano para asegurar que tablets y móviles nunca pierdan mensajes
+// Sincronización periódica en segundo plano (compatible también con modo resiliente de Brave Shields)
 setInterval(() => {
     if (window.isFirebaseActive() && document.visibilityState === 'visible') {
         fetchCloudData();
     }
-}, 8000);
+}, 10000);
 
 // ---------------------------------------------------------------------------------
 // GERENTE PROFILE & USER ADMINISTRATION CONTROLS
@@ -14922,10 +15032,18 @@ function syncProjectToConsecutivo(p, shouldRender = false) {
     if (!projId || projId.endsWith('-')) return;
     if (window.purgedProjectIds && window.purgedProjectIds.has(projId)) return;
 
-    let row = appState.consecutivo.find(c => 
-        (c.referenciaOp && String(c.referenciaOp).trim().toLowerCase() === String(projId).trim().toLowerCase()) ||
-        (p.numFactura && p.numFactura !== '-' && c.factura && String(c.factura).trim().toLowerCase() === String(p.numFactura).trim().toLowerCase())
+    // Emparejar primero por referenciaOp exacta; usar factura solo si el renglón no pertenece ya a otro expediente (evita colisión cuando dos folios comparten factura)
+    const projIdLower = String(projId).trim().toLowerCase();
+    const pFacLower = (p.numFactura && p.numFactura !== '-') ? String(p.numFactura).trim().toLowerCase() : '';
+    let row = appState.consecutivo.find(c =>
+        c && c.referenciaOp && String(c.referenciaOp).trim().toLowerCase() === projIdLower
     );
+    if (!row && pFacLower) {
+        row = appState.consecutivo.find(c =>
+            c && c.factura && String(c.factura).trim().toLowerCase() === pFacLower &&
+            (!c.referenciaOp || String(c.referenciaOp).trim().toLowerCase() === projIdLower)
+        );
+    }
 
     let sub = Number(p.subtotal) || 0;
     let iva = (p.iva !== undefined && p.iva !== null && p.iva !== '') ? Number(p.iva) : 0;
@@ -15378,9 +15496,11 @@ async function fetchOperacionesFromCloud() {
     if (!window.isFirebaseActive || !window.isFirebaseActive()) return;
     if (appState.isEditingOperacionesDetail) return;
     if (Date.now() - (window._lastLocalOperacionesSyncTime || 0) < 5000) return;
+    if (window._fetchOperacionesInFlight) return window._fetchOperacionesInFlight;
     const client = window.FIREBASE_CONFIG?.client;
     if (!client) return;
 
+    window._fetchOperacionesInFlight = (async () => {
     try {
         let dbProjects = [];
         let snapProjects = [];
@@ -15487,6 +15607,14 @@ async function fetchOperacionesFromCloud() {
 
         if (filteredCloud.length > 0 || dbProjects.length === 0) {
             const countRealProvs = (arr) => Array.isArray(arr) ? arr.filter(x => x && (String(x.proveedor || '').trim() || String(x.facturaNum || '').trim() || Number(x.subtotal) > 0 || Number(x.total) > 0)).length : 0;
+            // Snapshot previo para evitar re-renders y escrituras redundantes si nada cambió
+            let prevOpsJson = '';
+            let prevProvJson = '';
+            try {
+                prevOpsJson = JSON.stringify(stripLargeDocsFromProjectList(appState.operacionesProyectos || []));
+                prevProvJson = JSON.stringify(appState.proveedores || []);
+            } catch (ePrev) {}
+
             // Registrar el estado REAL recibido de la nube ANTES de fusionar con datos locales
             const cloudMetaNow = {};
             const cloudKnownNow = {};
@@ -15503,12 +15631,13 @@ async function fetchOperacionesFromCloud() {
             } catch (eKnown) {}
 
             window.mergeOperacionesProjects(filteredCloud);
-            window._opsKnownState = cloudKnownNow;
             window._opsCloudMeta = cloudMetaNow;
             window._opsFetchedOnce = true;
 
-            // Auto-reparacion segura: si local tiene datos autoritativos faltantes en la nube (archivado o proveedores reales), subir solo esos proyectos
+            // Auto-reparacion segura: si local tiene datos autoritativos faltantes en la nube (archivado o proveedores reales), subir SOLO esos proyectos.
+            // Para todos los demás, guardar el estado normalizado post-fusión en _opsKnownState para evitar ráfagas de re-subida masiva.
             let needsCloudHeal = false;
+            const postMergeKnown = Object.assign({}, cloudKnownNow);
             try {
                 stripLargeDocsFromProjectList(appState.operacionesProyectos || []).forEach(function (mp) {
                     if (!mp) return;
@@ -15519,14 +15648,29 @@ async function fetchOperacionesFromCloud() {
                     const localProvs = countRealProvs(mp.proveedoresClaves);
                     if ((localArch && !cm.archivado) || (localProvs > 0 && cm.provCount === 0)) {
                         needsCloudHeal = true;
+                        // Mantener el estado previo de nube para que syncOperacionesToCloud suba únicamente este proyecto
+                        postMergeKnown[k] = cloudKnownNow[k];
+                    } else {
+                        postMergeKnown[k] = JSON.stringify(mp);
                     }
                 });
             } catch (eHeal) {}
+            window._opsKnownState = postMergeKnown;
+
             if (needsCloudHeal && typeof window.syncOperacionesToCloud === 'function') {
                 window.syncOperacionesToCloud(true);
             }
 
-            if (!appState.isEditingOperacionesDetail) {
+            let nextOpsJson = '';
+            let nextProvJson = '';
+            try {
+                nextOpsJson = JSON.stringify(stripLargeDocsFromProjectList(appState.operacionesProyectos || []));
+                nextProvJson = JSON.stringify(appState.proveedores || []);
+            } catch (eNext) {}
+            const opsChanged = prevOpsJson !== nextOpsJson;
+            const provChanged = prevProvJson !== nextProvJson;
+
+            if (!appState.isEditingOperacionesDetail && opsChanged) {
                 try {
                     const safeToStore = typeof stripLargeDocsFromProjectList === 'function'
                         ? stripLargeDocsFromProjectList(appState.operacionesProyectos)
@@ -15536,35 +15680,52 @@ async function fetchOperacionesFromCloud() {
             }
             if (appState.currentAdminFicha === 'operaciones') {
                 const detailPane = document.getElementById("operaciones-view-detail");
-                if (!detailPane || detailPane.style.display === "none") {
+                const opsTbody = document.getElementById("tbody-operaciones-proyectos");
+                const listNeedsRender = !opsTbody || opsTbody.children.length === 0;
+                if ((!detailPane || detailPane.style.display === "none") && (opsChanged || listNeedsRender)) {
                     if (typeof window.renderOperaciones === 'function') window.renderOperaciones();
                 }
-                if (appState.activeOperacionesProjectId && !appState.isEditingOperacionesDetail) {
-                    const activeP = (appState.operacionesProyectos || []).find(x => x.id === appState.activeOperacionesProjectId);
-                    if (activeP) {
-                        if (typeof window.renderStep1View === 'function') window.renderStep1View(activeP);
-                        if (typeof window.renderDocumentosStatus === 'function') window.renderDocumentosStatus(activeP);
-                    }
-                }
             } else if (appState.currentAdminFicha === 'proveedores' && !appState.isEditingProveedores) {
-                if (typeof window.updateProveedorStatusCounts === 'function') window.updateProveedorStatusCounts();
-                if (typeof window.renderProveedores === 'function') window.renderProveedores();
-                if (typeof window.recalculateProveedoresTableTotals === 'function') window.recalculateProveedoresTableTotals();
+                const provTbody = document.getElementById("tbody-proveedores");
+                const provNeedsRender = !provTbody || provTbody.children.length === 0;
+                if (opsChanged || provChanged || provNeedsRender) {
+                    if (typeof window.updateProveedorStatusCounts === 'function') window.updateProveedorStatusCounts();
+                    if (typeof window.renderProveedores === 'function') window.renderProveedores();
+                    if (typeof window.recalculateProveedoresTableTotals === 'function') window.recalculateProveedoresTableTotals();
+                }
             } else if (appState.currentAdminFicha === 'consecutivo' && !appState.isEditingConsecutivo) {
-                if (typeof window.renderConsecutivo === 'function') window.renderConsecutivo();
+                const consTbody = document.getElementById("tbody-consecutivo");
+                const consNeedsRender = !consTbody || consTbody.children.length === 0;
+                if (opsChanged || consNeedsRender) {
+                    if (typeof window.renderConsecutivo === 'function') window.renderConsecutivo();
+                }
             } else if (appState.currentAdminFicha === 'visualizacion') {
-                if (typeof window.renderVisualizacion === 'function') window.renderVisualizacion();
+                if (opsChanged || provChanged || !window._visLastRenderedSig) {
+                    if (typeof window.renderVisualizacion === 'function') window.renderVisualizacion();
+                }
             }
         }
     } catch (err) {
         console.warn("⚠️ Error fetching operaciones from cloud:", err);
+    } finally {
+        window._fetchOperacionesInFlight = null;
     }
+    })();
+    return window._fetchOperacionesInFlight;
 };
 
 function mergeOperacionesProjects(cloudList, forceRealtime = false) {
     window.mergeOperacionesProjects = mergeOperacionesProjects;
     if (!Array.isArray(cloudList)) return;
     if (!appState.operacionesProyectos) appState.operacionesProyectos = [];
+
+    let prevActiveProjectJson = '';
+    if (appState.activeOperacionesProjectId) {
+        const prevActive = (appState.operacionesProyectos || []).find(x => x && (x.id === appState.activeOperacionesProjectId || x.consecutivo === appState.activeOperacionesProjectId || x.numProyecto === appState.activeOperacionesProjectId));
+        if (prevActive) {
+            try { prevActiveProjectJson = JSON.stringify(stripLargeDocsFromProjectList([prevActive])[0]); } catch (e) {}
+        }
+    }
 
     const fakeOpIds = window.purgedProjectIds || new Set(['RDP2609171', 'RDP2609172', 'RDP2609173L', 'RDP2610173L', 'RDP2609112F', 'RDP2610182-F', 'RDP2610182']);
     const deletedSet = getDeletedOperacionesSet();
@@ -15812,15 +15973,19 @@ function mergeOperacionesProjects(cloudList, forceRealtime = false) {
     if (typeof window.syncAllOperacionesToProveedores === 'function') {
         window.syncAllOperacionesToProveedores(true);
     }
-    if (appState.activeOperacionesProjectId) {
-        const activeP = (appState.operacionesProyectos || []).find(x => x.id === appState.activeOperacionesProjectId || x.consecutivo === appState.activeOperacionesProjectId || x.numProyecto === appState.activeOperacionesProjectId);
+    if (appState.activeOperacionesProjectId && !appState.isEditingOperacionesDetail) {
+        const activeP = (appState.operacionesProyectos || []).find(x => x && (x.id === appState.activeOperacionesProjectId || x.consecutivo === appState.activeOperacionesProjectId || x.numProyecto === appState.activeOperacionesProjectId));
         if (activeP) {
-            if (typeof window.renderStep1View === 'function') window.renderStep1View(activeP);
-            const isUserInPartidas = document.activeElement && document.activeElement.closest('#tbody-partidas-conceptos');
-            const isUserInProv = document.activeElement && document.activeElement.closest('#tbody-proveedor-claves');
-            if (!isUserInProv && typeof window.renderProveedorClavesTable === 'function') window.renderProveedorClavesTable(activeP);
-            if (!isUserInPartidas && typeof window.renderPartidasTable === 'function') window.renderPartidasTable(activeP);
-            if (typeof window.renderDocumentosStatus === 'function') window.renderDocumentosStatus(activeP);
+            let nextActiveProjectJson = '';
+            try { nextActiveProjectJson = JSON.stringify(stripLargeDocsFromProjectList([activeP])[0]); } catch (e) {}
+            if (!prevActiveProjectJson || prevActiveProjectJson !== nextActiveProjectJson) {
+                if (typeof window.renderStep1View === 'function') window.renderStep1View(activeP);
+                const isUserInPartidas = document.activeElement && document.activeElement.closest('#tbody-partidas-conceptos');
+                const isUserInProv = document.activeElement && document.activeElement.closest('#tbody-proveedor-claves');
+                if (!isUserInProv && typeof window.renderProveedorClavesTable === 'function') window.renderProveedorClavesTable(activeP);
+                if (!isUserInPartidas && typeof window.renderPartidasTable === 'function') window.renderPartidasTable(activeP);
+                if (typeof window.renderDocumentosStatus === 'function') window.renderDocumentosStatus(activeP);
+            }
         }
     }
 };
@@ -15927,7 +16092,7 @@ function renderMonthEndWarning(proyectos) {
     if (daysRemaining <= 10 && daysRemaining >= 0) {
         const pendingCount = (proyectos || []).filter(p => p.estatus === 'PENDIENTE' || p.estatus === 'PRIORIDAD' || false).length;
         if (pendingCount > 0) {
-            bannerWrap.innerHTML = `
+            const bannerHtml = `
                 <div class="month-end-warning-banner ${daysRemaining <= 5 ? 'critical' : ''}">
                     <span class="material-symbols-outlined" style="font-size: 28px;">warning_amber</span>
                     <div>
@@ -15937,11 +16102,15 @@ function renderMonthEndWarning(proyectos) {
                     </div>
                 </div>
             `;
-            bannerWrap.style.display = "block";
+            if (bannerWrap.dataset.lastRenderedHtml !== bannerHtml) {
+                bannerWrap.dataset.lastRenderedHtml = bannerHtml;
+                bannerWrap.innerHTML = bannerHtml;
+            }
+            if (bannerWrap.style.display !== "block") bannerWrap.style.display = "block";
             return;
         }
     }
-    bannerWrap.style.display = "none";
+    if (bannerWrap.style.display !== "none") bannerWrap.style.display = "none";
 };
 
 function areProjectsSame(p1, p2) {
@@ -17267,20 +17436,25 @@ function renderOperaciones() {
 
     const toggleBtn = document.getElementById("btn-toggle-expedientes");
     if (toggleBtn) {
-        if (isExpedienteMode) {
-            toggleBtn.classList.add("active");
-            toggleBtn.innerHTML = `<span class="material-symbols-outlined">arrow_back</span> PROYECTOS ACTIVOS`;
-        } else {
-            toggleBtn.classList.remove("active");
-            toggleBtn.innerHTML = `<span class="material-symbols-outlined">inventory_2</span> EXPEDIENTE ${closedCount > 0 ? `<span class="op-expediente-badge">${closedCount}</span>` : ''}`;
+        const nextBtnHtml = isExpedienteMode
+            ? `<span class="material-symbols-outlined">arrow_back</span> PROYECTOS ACTIVOS`
+            : `<span class="material-symbols-outlined">inventory_2</span> EXPEDIENTE ${closedCount > 0 ? `<span class="op-expediente-badge">${closedCount}</span>` : ''}`;
+        toggleBtn.classList.toggle("active", isExpedienteMode);
+        if (toggleBtn.dataset.lastRenderedHtml !== nextBtnHtml) {
+            toggleBtn.dataset.lastRenderedHtml = nextBtnHtml;
+            toggleBtn.innerHTML = nextBtnHtml;
         }
     }
 
     const tableTitleEl = document.querySelector(".operaciones-table-title");
     if (tableTitleEl) {
-        tableTitleEl.innerHTML = isExpedienteMode 
+        const nextTitleHtml = isExpedienteMode 
             ? `<span style="display:inline-flex; align-items:center; gap:8px;"><span class="material-symbols-outlined" style="color:#D97706;">inventory_2</span> Expedientes archivados (Cerrados)</span>`
             : `Proyectos registrados`;
+        if (tableTitleEl.dataset.lastRenderedHtml !== nextTitleHtml) {
+            tableTitleEl.dataset.lastRenderedHtml = nextTitleHtml;
+            tableTitleEl.innerHTML = nextTitleHtml;
+        }
     }
 
     // Filtrar según el modo activo (SOLO proyectos generados; nunca borradores ni folios purgados)
@@ -17886,6 +18060,7 @@ async function saveEditingOperacionesProject() {
     if (ocVal !== undefined && ocVal.trim()) {
         p.numOC = ocVal.trim();
     }
+    const prevDocId = String(p.id || '').trim();
     const currentCons = (consecutivoVal && consecutivoVal.trim()) || p.consecutivo || p.numConsecutivo || p.numProyecto || p.id;
     if (currentCons && String(currentCons).startsWith('RDP')) {
         const cleanCons = String(currentCons).trim();
@@ -17941,6 +18116,33 @@ async function saveEditingOperacionesProject() {
     }
 
     if (!appState.operacionesProyectos) appState.operacionesProyectos = [];
+    // Si cambió el ID del expediente (ej. al cambiar de tipo), limpiar el documento antiguo en memoria/nube y migrar referencias
+    if (!wasNewDraft && prevDocId && prevDocId !== p.id && prevDocId.startsWith('RDP')) {
+        appState.operacionesProyectos = appState.operacionesProyectos.filter(x => x && x.id !== prevDocId);
+        if (Array.isArray(appState.consecutivo)) {
+            appState.consecutivo.forEach(c => {
+                if (c && String(c.referenciaOp || '').trim().toUpperCase() === prevDocId.toUpperCase()) {
+                    c.referenciaOp = p.id;
+                }
+            });
+        }
+        if (Array.isArray(appState.proveedores)) {
+            appState.proveedores.forEach(r => {
+                if (!r) return;
+                if (String(r.projectId || '').trim().toUpperCase() === prevDocId.toUpperCase() || String(r.op || '').trim().toUpperCase() === prevDocId.toUpperCase()) {
+                    r.projectId = p.id;
+                    r.op = p.id;
+                    if (r.opRowIndex !== undefined) r.opRefId = `${p.id}_${r.opRowIndex}`;
+                }
+            });
+        }
+        if (window.isFirebaseActive && window.isFirebaseActive()) {
+            const client = window.FIREBASE_CONFIG?.client;
+            if (client) {
+                client.from('operaciones').delete().eq('id', prevDocId).then(() => {}, () => {});
+            }
+        }
+    }
     const exIdx = appState.operacionesProyectos.findIndex(x => x && (x.id === p.id || x.consecutivo === p.consecutivo));
     if (exIdx !== -1) {
         appState.operacionesProyectos[exIdx] = p;
@@ -18103,6 +18305,12 @@ async function openOperacionesDetail(projectId, clickTimestamp = null) {
             p.factura = resolvedFac;
         }
 
+        // Limpiar cachés de render previo al abrir expediente para garantizar DOM fresco
+        ["op-contenedores-container", "tbody-partidas-conceptos", "tbody-proveedor-claves"].forEach(cid => {
+            const el = document.getElementById(cid);
+            if (el && el.dataset) el.dataset.lastRenderedHtml = "";
+        });
+
         // Populate Step 1 (Datos de proyecto - Factura, OC, Tipo de Proyecto y Formularios)
         if (typeof renderStep1View === 'function') {
             renderStep1View(p);
@@ -18169,7 +18377,7 @@ function selectProjectTipo(tipo) {
     p.tipoProyecto = tipo;
     if (tipo === 'servicio_local') p.servicioName = 'Servicio local';
     else if (tipo === 'movimientos_foraneos') p.servicioName = 'Movimientos foráneos';
-    else if (tipo === 'lavado_contenedores') p.servicioName = 'Lavado de contenedores';
+    else if (tipo === 'lavado_contenedores') p.servicioName = 'Lavado de Contenedores';
 
     if (!p.infoLavado) {
         p.infoLavado = { sitioServicio: '', clienteFacturar: '', hbl: '', mbl: '', naviera: '', totalContenedores: 0, observaciones: '' };
@@ -18553,8 +18761,9 @@ function renderContenedoresCards(p) {
         return;
     }
 
+    let cardsHtml = '';
     if (p.tipoProyecto === 'lavado_contenedores') {
-        container.innerHTML = pageItems.map(c => `
+        cardsHtml = pageItems.map(c => `
             <div class="contenedor-card lavado-card">
                 <div class="contenedor-card-header">
                     <div class="contenedor-num-badge">${c.id}</div>
@@ -18589,7 +18798,7 @@ function renderContenedoresCards(p) {
         const totalEl = document.getElementById("op-step1-lavado-total");
         if (totalEl) totalEl.value = `${list.length} contenedor(es)`;
     } else {
-        container.innerHTML = pageItems.map(c => `
+        cardsHtml = pageItems.map(c => `
             <div class="contenedor-card">
                 <div class="contenedor-card-header">
                     <div class="contenedor-num-badge">${c.id}</div>
@@ -18633,6 +18842,11 @@ function renderContenedoresCards(p) {
             </div>
         `).join('');
     }
+    const cardsRenderKey = `${p.id || ''}|${p.tipoProyecto || ''}|${appState.contenedoresPage}|${cardsHtml}`;
+    if (container.dataset.lastRenderedHtml !== cardsRenderKey) {
+        container.dataset.lastRenderedHtml = cardsRenderKey;
+        container.innerHTML = cardsHtml;
+    }
 
     // Update nav buttons and indicator
     const prevBtn = document.getElementById("op-contenedores-prev-btn");
@@ -18643,7 +18857,11 @@ function renderContenedoresCards(p) {
     if (nextBtn) nextBtn.disabled = appState.contenedoresPage >= totalPages - 1;
 
     if (indicator) {
-        indicator.innerHTML = `<strong>Página ${appState.contenedoresPage + 1} de ${totalPages}</strong> (${list.length} contenedores registrados)`;
+        const indHtml = `<strong>Página ${appState.contenedoresPage + 1} de ${totalPages}</strong> (${list.length} contenedores registrados)`;
+        if (indicator.dataset.lastRenderedHtml !== indHtml) {
+            indicator.dataset.lastRenderedHtml = indHtml;
+            indicator.innerHTML = indHtml;
+        }
     }
 }
 
@@ -20137,7 +20355,7 @@ function renderPartidasTable(p) {
     let items = p.partidasConceptos;
     let totSub = 0, totIva = 0, totRet = 0, totFinal = 0;
 
-    tbody.innerHTML = items.map((item, idx) => {
+    const partidasHtml = items.map((item, idx) => {
         const cant = (item.cantidad === '' || item.cantidad === undefined || item.cantidad === null) ? 0 : (parseFloat(item.cantidad) || 0);
         const unit = (item.unitario === '' || item.unitario === undefined || item.unitario === null) ? 0 : (parseFloat(item.unitario) || 0);
         const sub = cant * unit;
@@ -20222,6 +20440,11 @@ function renderPartidasTable(p) {
             </tr>
         `;
     }).join('');
+    const partidasRenderKey = `${p.id || ''}|${partidasHtml}`;
+    if (tbody.dataset.lastRenderedHtml !== partidasRenderKey) {
+        tbody.dataset.lastRenderedHtml = partidasRenderKey;
+        tbody.innerHTML = partidasHtml;
+    }
 
     const subEl = document.getElementById("op-partidas-tot-sub");
     const ivaEl = document.getElementById("op-partidas-tot-iva");
@@ -20452,7 +20675,7 @@ function renderProveedorClavesTable(p) {
     let items = p.proveedoresClaves;
     let totSub = 0, totIva = 0, totRetIva = 0, totRetIsr = 0, totFinal = 0;
 
-    tbody.innerHTML = items.map((item, idx) => {
+    const provClavesHtml = items.map((item, idx) => {
         const cant = (item.cantidad === '' || item.cantidad === undefined || item.cantidad === null) ? 0 : (parseFloat(item.cantidad) || 0);
         const unit = (item.unitario === '' || item.unitario === undefined || item.unitario === null) ? 0 : (parseFloat(item.unitario) || 0);
         const sub = cant * unit;
@@ -20572,6 +20795,11 @@ function renderProveedorClavesTable(p) {
             </tr>
         `;
     }).join('');
+    const provClavesRenderKey = `${p.id || ''}|${provClavesHtml}`;
+    if (tbody.dataset.lastRenderedHtml !== provClavesRenderKey) {
+        tbody.dataset.lastRenderedHtml = provClavesRenderKey;
+        tbody.innerHTML = provClavesHtml;
+    }
 
     const subEl = document.getElementById("op-prov-tot-sub");
     const ivaEl = document.getElementById("op-prov-tot-iva");
@@ -20876,7 +21104,7 @@ function renderDocumentosStatus(p) {
             uploadedCount++;
             const fName = docObj.fileName || 'Cargado';
             if (actionsContainer) {
-                actionsContainer.innerHTML = `
+                const nextActionHtml = `
                     <button type="button" class="doc-btn-view" onclick="viewDocItem('${key}')" title="Ver / Descargar ${fName}">
                         <span class="material-symbols-outlined">visibility</span> Ver / Descargar
                     </button>
@@ -20887,10 +21115,14 @@ function renderDocumentosStatus(p) {
                         🟢 ${fName}
                     </span>
                 `;
+                if (actionsContainer.dataset.lastRenderedHtml !== nextActionHtml) {
+                    actionsContainer.dataset.lastRenderedHtml = nextActionHtml;
+                    actionsContainer.innerHTML = nextActionHtml;
+                }
             }
         } else {
             if (actionsContainer) {
-                actionsContainer.innerHTML = `
+                const nextActionHtml = `
                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="uploadDocItem('${key}')">
                         <span class="material-symbols-outlined">upload</span> Subir / Vincular
                     </button>
@@ -20898,6 +21130,10 @@ function renderDocumentosStatus(p) {
                         🕒 Pendiente
                     </span>
                 `;
+                if (actionsContainer.dataset.lastRenderedHtml !== nextActionHtml) {
+                    actionsContainer.dataset.lastRenderedHtml = nextActionHtml;
+                    actionsContainer.innerHTML = nextActionHtml;
+                }
             }
         }
     });

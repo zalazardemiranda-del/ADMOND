@@ -3,38 +3,7 @@
 <html lang="es">
 
 <head>
-    <script>
-(function() {
-    try {
-        var flag = 'rp_purged_test_nov_192_199_v5';
-        if (!localStorage.getItem(flag)) {
-            var isTest = function(id) { return /^RDP2611(19[2-9])/i.test(String(id || '').trim()); };
-            var ops = localStorage.getItem('rp_operaciones_proyectos');
-            if (ops) {
-                var oList = JSON.parse(ops);
-                if (Array.isArray(oList)) {
-                    oList = oList.filter(function(p) {
-                        return !isTest(p && (p.id || p.consecutivo || p.numProyecto || p.numConsecutivo));
-                    });
-                    localStorage.setItem('rp_operaciones_proyectos', JSON.stringify(oList));
-                }
-            }
-            var cons = localStorage.getItem('rp_consecutivo_data');
-            if (cons) {
-                var cList = JSON.parse(cons);
-                if (Array.isArray(cList)) {
-                    cList = cList.filter(function(r) {
-                        return !isTest(r && (r.referenciaOp || r.refOp));
-                    });
-                    localStorage.setItem('rp_consecutivo_data', JSON.stringify(cList));
-                }
-            }
-            localStorage.setItem(flag, 'true');
-        }
-    } catch(e) {}
-})();
-</script>
-
+    
     <meta charset="UTF-8">
 
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -5292,13 +5261,13 @@
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-    <script src="firebase_config.js?v=6e5bcaad"></script>
+    <script src="firebase_config.js?v=66aeec94"></script>
     <!-- backup_data.js removido por seguridad y rendimiento -->
 
     <script src="consecutivo_data.js?v=285df872"></script>
 
     <script src="schema.js?v=c644e61d"></script>
-    <script src="app.js?v=c5c0095a"></script>
+    <script src="app.js?v=57c8dc92"></script>
 
 <script>
 /* Auto-actualizacion: revisa version.json y recarga sola la app cuando hay una version nueva (sin hard refresh). */

@@ -70,6 +70,24 @@
         const postgresChangeHandlers = {};
         let realtimeHubUnsub = null;
         let hubInitialSnapshotSeen = false;
+        const _listenerErrors = {};
+        const _listenerBlockedUntil = {};
+        const LISTENER_COOLDOWN_MS = 5 * 60 * 1000;
+        const isListenerInCooldown = function(key) {
+            return Boolean(_listenerBlockedUntil[key] && Date.now() < _listenerBlockedUntil[key]);
+        };
+        const recordListenerFailure = function(key, err) {
+            _listenerErrors[key] = (_listenerErrors[key] || 0) + 1;
+            const msg = String((err && (err.message || err.code)) || err || '');
+            const isHardBlock = /blocked|failed-precondition|permission-denied|unavailable|aborted|transport|network/i.test(msg);
+            if (isHardBlock || _listenerErrors[key] >= 2) {
+                _listenerBlockedUntil[key] = Date.now() + LISTENER_COOLDOWN_MS;
+                window._firestoreRealtimeDegraded = true;
+                console.info(`[Firebase] Canal '${key}' en modo resiliente (polling activo; compatible con Brave Shields).`);
+            } else {
+                console.warn(`[Firebase] Listener ${key} interrumpido:`, msg);
+            }
+        };
 
         // Canal local en el navegador (BroadcastChannel) para sincronización instantánea (0 ms) entre pestañas/ventanas del mismo navegador
         let localBus = null;
@@ -92,8 +110,10 @@
         function ensureRealtimeHubListener() {
             if (!db || realtimeHubUnsub) return;
             if (auth && !auth.currentUser) return;
+            if (isListenerInCooldown('sync')) return;
             try {
                 realtimeHubUnsub = db.collection('sync').onSnapshot(function(snapshot) {
+                    _listenerErrors.sync = 0;
                     // Ignorar la primera entrega: son estados guardados previamente, no eventos nuevos en vivo
                     if (!hubInitialSnapshotSeen) { hubInitialSnapshotSeen = true; return; }
                     snapshot.docChanges().forEach(function(change) {
@@ -108,8 +128,11 @@
                         });
                     });
                 }, function(err) {
-                    console.warn("Realtime hub listener status:", err.message || err);
+                    if (typeof realtimeHubUnsub === 'function') {
+                        try { realtimeHubUnsub(); } catch (e) {}
+                    }
                     realtimeHubUnsub = null;
+                    recordListenerFailure('sync', err);
                 });
             } catch (e) {}
         }
@@ -125,11 +148,13 @@
         function ensureColListener(tbl) {
             if (!db || !tbl) return;
             if (auth && !auth.currentUser) return;
+            if (isListenerInCooldown(tbl)) return;
             if (!channelInterface._activeColListeners) channelInterface._activeColListeners = {};
             if (channelInterface._activeColListeners[tbl]) return;
             try {
                 let isInitialSnapshot = true;
                 channelInterface._activeColListeners[tbl] = db.collection(tbl).onSnapshot(function(snapshot) {
+                    _listenerErrors[tbl] = 0;
                     if (isInitialSnapshot) {
                         // La primera entrega contiene todos los documentos existentes como "added": no son cambios en vivo.
                         isInitialSnapshot = false;
@@ -147,14 +172,18 @@
                         });
                     });
                 }, function(err) {
-                    console.warn(`[Firebase] Listener ${tbl} detenido:`, err && err.message ? err.message : err);
-                    if (channelInterface._activeColListeners) delete channelInterface._activeColListeners[tbl];
+                    if (channelInterface._activeColListeners && channelInterface._activeColListeners[tbl]) {
+                        try { channelInterface._activeColListeners[tbl](); } catch (e) {}
+                        delete channelInterface._activeColListeners[tbl];
+                    }
+                    recordListenerFailure(tbl, err);
                 });
             } catch (e) {}
         }
 
         // Interfaz de canal compatible con WebSockets y Firestore Realtime Hub
         const channelInterface = {
+            state: 'joined',
             on: function(type, filter, callback) {
                 if (!filter || typeof callback !== 'function') return channelInterface;
                 if (type === 'broadcast' && filter.event) {
@@ -211,6 +240,7 @@
                 return Promise.resolve({ error: null });
             },
             subscribe: function(callback) {
+                channelInterface.state = 'joined';
                 if (typeof callback === 'function') callback('SUBSCRIBED');
                 return channelInterface;
             },
@@ -224,6 +254,7 @@
                 return Promise.resolve();
             },
             destroy: function() {
+                channelInterface.state = 'closed';
                 // Cierre total de listeners (solo para cerrar la app por completo)
                 if (localBus) {
                     try { localBus.close(); } catch (e) {}
@@ -786,8 +817,27 @@
                     return { error: null };
                 },
                 getSession: async function() {
-                    const curUser = auth ? auth.currentUser : null;
-                    return { data: { session: curUser ? { user: curUser } : null }, error: null };
+                    if (!auth) return { data: { session: null }, error: null };
+                    if (auth.currentUser) {
+                        return { data: { session: { user: auth.currentUser } }, error: null };
+                    }
+                    if (typeof auth.onAuthStateChanged === 'function') {
+                        const hydratedUser = await new Promise(function(resolve) {
+                            let settled = false;
+                            let unsub = null;
+                            const finish = function(u) {
+                                if (settled) return;
+                                settled = true;
+                                clearTimeout(timer);
+                                if (typeof unsub === 'function') { try { unsub(); } catch (e) {} }
+                                resolve(u || null);
+                            };
+                            const timer = setTimeout(function() { finish(auth.currentUser || null); }, 3500);
+                            unsub = auth.onAuthStateChanged(function(u) { finish(u); });
+                        });
+                        return { data: { session: hydratedUser ? { user: hydratedUser } : null }, error: null };
+                    }
+                    return { data: { session: null }, error: null };
                 },
                 onAuthStateChange: function(callback) {
                     if (auth && typeof auth.onAuthStateChanged === 'function') {
@@ -850,11 +900,11 @@
                 window.FIREBASE_CONFIG.db = window.firebase.firestore ? window.firebase.firestore() : null;
 
                 // Tiempo real fiable: SIN persistencia offline (evitaba datos viejos en cache) y con long-polling
-                // automatico para redes/antivirus/proxys que bloquean el WebChannel/WebSocket de Firestore.
-                if (window.FIREBASE_CONFIG.db && !window.FIREBASE_CONFIG._settingsApplied) {
+                // forzado para evitar cortes QUIC/HTTP3 y WebChannel en Brave Shields, antivirus y redes corporativas.
+                if (window.FIREBASE_CONFIG.db && typeof window.FIREBASE_CONFIG.db.settings === 'function' && !window.FIREBASE_CONFIG._settingsApplied) {
                     window.FIREBASE_CONFIG._settingsApplied = true;
                     try {
-                        window.FIREBASE_CONFIG.db.settings({ experimentalAutoDetectLongPolling: true, merge: true });
+                        window.FIREBASE_CONFIG.db.settings({ experimentalForceLongPolling: true, merge: true });
                     } catch (e) { console.warn('[Firebase] settings:', e && e.message); }
                 }
 
