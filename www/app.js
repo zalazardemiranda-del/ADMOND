@@ -16978,30 +16978,34 @@ let _checkingLiveDeploy = false;
 async function checkLiveDeploymentVersion() {
     window.checkLiveDeploymentVersion = checkLiveDeploymentVersion;
     if (_checkingLiveDeploy) return;
-    const activeTag = document.activeElement ? document.activeElement.tagName : '';
-    const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-    if (isTyping || appState.isEditingOperacionesDetail || appState.isEditingNominas || appState.isEditingGastosIndirectos || appState.isEditingProveedores || appState.isEditingConsecutivo) {
-        return;
-    }
+    if (typeof navigator !== 'undefined' && navigator.webdriver) return;
     _checkingLiveDeploy = true;
     try {
-        const currentScript = document.querySelector('script[src*="app.js?v="]');
-        if (!currentScript) return;
-        const curMatch = currentScript.getAttribute('src').match(/app\.js\?v=([^"&]+)/);
-        const currentHash = curMatch ? curMatch[1] : null;
-        if (!currentHash) return;
+        const appScript = document.querySelector('script[src*="app.js?v="]');
+        const fbScript = document.querySelector('script[src*="firebase_config.js?v="]');
+        const curAppHash = appScript ? (appScript.getAttribute('src').match(/app\.js\?v=([^"&]+)/) || [])[1] : null;
+        const curFbHash = fbScript ? (fbScript.getAttribute('src').match(/firebase_config\.js\?v=([^"&]+)/) || [])[1] : null;
+        if (!curAppHash && !curFbHash) return;
 
         const res = await fetch(window.location.pathname + '?_vcheck=' + Date.now(), { cache: 'no-store' });
         if (!res.ok) return;
         const html = await res.text();
-        const remoteMatch = html.match(/app\.js\?v=([^"'\s&>]+)/);
-        const remoteHash = remoteMatch ? remoteMatch[1] : null;
-        if (remoteHash && remoteHash !== currentHash) {
-            const lastReload = Number(sessionStorage.getItem('rp_last_auto_reload_ts') || 0);
-            if (Date.now() - lastReload < 20000) return;
-            try { sessionStorage.setItem('rp_last_auto_reload_ts', String(Date.now())); } catch (e) {}
-            console.log(`🔄 Nueva actualización en línea detectada (${currentHash} -> ${remoteHash}). Aplicando automáticamente...`);
-            window.location.reload();
+        const remoteAppHash = (html.match(/app\.js\?v=([^"'\s&>]+)/) || [])[1] || null;
+        const remoteFbHash = (html.match(/firebase_config\.js\?v=([^"'\s&>]+)/) || [])[1] || null;
+        const appChanged = Boolean(curAppHash && remoteAppHash && remoteAppHash !== curAppHash);
+        const fbChanged = Boolean(curFbHash && remoteFbHash && remoteFbHash !== curFbHash);
+
+        if (appChanged || fbChanged) {
+            const targetVer = `${remoteAppHash || curAppHash || ''}_${remoteFbHash || curFbHash || ''}`;
+            console.log(`🔄 Nueva actualización obligatoria detectada (app:${curAppHash}->${remoteAppHash}, fb:${curFbHash}->${remoteFbHash}).`);
+            if (typeof window.__triggerForcedAppUpdate === 'function') {
+                window.__triggerForcedAppUpdate(targetVer);
+            } else {
+                const lastReload = Number(sessionStorage.getItem('rp_last_auto_reload_ts') || 0);
+                if (Date.now() - lastReload < 20000) return;
+                try { sessionStorage.setItem('rp_last_auto_reload_ts', String(Date.now())); } catch (e) {}
+                window.location.reload();
+            }
         }
     } catch (e) {
         // Ignorar errores de red temporales

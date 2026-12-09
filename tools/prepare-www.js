@@ -30,7 +30,7 @@ for (const file of files) {
 }
 console.log('✓ Archivos web preparados exitosamente en carpeta www/');
 
-// Version para auto-actualizacion de clientes (version.json)
+// Version para auto-actualizacion forzosa de clientes (version.json + estampado en www/index.html)
 const crypto = require('crypto');
 try {
     const hash = crypto.createHash('md5');
@@ -38,6 +38,12 @@ try {
         const p = path.join(www, f);
         if (fs.existsSync(p)) hash.update(fs.readFileSync(p));
     });
-    fs.writeFileSync(path.join(www, 'version.json'), JSON.stringify({ version: hash.digest('hex'), built: new Date().toISOString() }));
-    console.log('✓ version.json generado');
+    const buildVersion = hash.digest('hex');
+    const wwwIndexPath = path.join(www, 'index.html');
+    if (fs.existsSync(wwwIndexPath)) {
+        const idxHtml = fs.readFileSync(wwwIndexPath, 'utf8').replace(/__BUILD_VERSION__/g, buildVersion);
+        fs.writeFileSync(wwwIndexPath, idxHtml, 'utf8');
+    }
+    fs.writeFileSync(path.join(www, 'version.json'), JSON.stringify({ version: buildVersion, built: new Date().toISOString() }));
+    console.log('✓ version.json generado y estampado en www/index.html (' + buildVersion.slice(0, 8) + ')');
 } catch (e) { console.warn('No se pudo generar version.json', e); }

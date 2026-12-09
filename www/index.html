@@ -19,6 +19,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Rodipack">
+    <link rel="icon" type="image/png" href="Logo interno.png">
     <link rel="apple-touch-icon" href="Logo interno.png">
 
     <title>Rodipack Gestión | Todo-en-Uno</title>
@@ -5262,26 +5263,122 @@
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-    <script src="firebase_config.js?v=30829a18"></script>
+    <script src="firebase_config.js?v=14499841"></script>
     <!-- backup_data.js removido por seguridad y rendimiento -->
 
     <script src="consecutivo_data.js?v=285df872"></script>
 
     <script src="schema.js?v=c644e61d"></script>
-    <script src="app.js?v=57c8dc92"></script>
+    <script src="app.js?v=349ef271"></script>
 
 <script>
-/* Auto-actualizacion: revisa version.json y recarga sola la app cuando hay una version nueva (sin hard refresh). */
+/* Actualización forzosa en producción: garantiza que todas las PCs/tablets corran la misma versión. */
 (function () {
-    var current = null, busy = false;
+    window.__APP_BUILD_VERSION__ = "359fe66b69efd8247949b5e1f94d14dd";
+    var current = (window.__APP_BUILD_VERSION__ && window.__APP_BUILD_VERSION__ !== ("__BUILD_" + "VERSION__")) ? window.__APP_BUILD_VERSION__ : null;
+    var busy = false;
+    var updating = false;
+    var countdownTimer = null;
+
     function isEditing() {
         try {
             var s = window.appState || {};
             return !!(s.isEditingConsecutivo || s.isEditingProveedores || s.isEditingNominas || s.isEditingGastosIndirectos || s.isEditingVisualizacion || s.isEditingOperacionesDetail);
         } catch (e) { return false; }
     }
+
+    function applyForcedReload(targetVersion) {
+        if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+        try {
+            var verTag = String(targetVersion || Date.now()).slice(0, 12);
+            var lastVer = sessionStorage.getItem('rp_forced_reload_ver');
+            var lastTs = Number(sessionStorage.getItem('rp_forced_reload_ts') || 0);
+            if (lastVer === verTag && (Date.now() - lastTs) < 20000) {
+                updating = false;
+                return;
+            }
+            sessionStorage.setItem('rp_forced_reload_ver', verTag);
+            sessionStorage.setItem('rp_forced_reload_ts', String(Date.now()));
+        } catch (e) {}
+
+        // Liberar bloqueos y cerrar detalle antes de recargar para no dejar candados colgados
+        try {
+            if (typeof window.evictUserFromProjectOnSystemUpdate === 'function') {
+                window.evictUserFromProjectOnSystemUpdate('force_' + String(targetVersion || '').slice(0, 8), '🔄 Aplicando actualización obligatoria del sistema...');
+            }
+        } catch (e) {}
+
+        var doNav = function () {
+            try {
+                var u = new URL(location.href);
+                u.searchParams.set('_v', String(targetVersion || Date.now()).slice(0, 8));
+                location.replace(u.toString());
+            } catch (e) {
+                location.reload();
+            }
+        };
+
+        // Limpiar Cache Storage del navegador si existiera antes de recargar
+        if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+            caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+            }).then(doNav, doNav);
+        } else {
+            doNav();
+        }
+    }
+
+    function showForcedUpdateBanner(targetVersion, secondsLeft) {
+        var existing = document.getElementById('rp-forced-update-banner');
+        if (!existing) {
+            existing = document.createElement('div');
+            existing.id = 'rp-forced-update-banner';
+            existing.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#1E3A8A;color:#FFFFFF;' +
+                'padding:12px 18px;display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;' +
+                'font:600 13.5px/1.4 "Plus Jakarta Sans",sans-serif;box-shadow:0 6px 20px rgba(0,0,0,0.3);';
+            document.body.appendChild(existing);
+        }
+        existing.innerHTML =
+            '<span id="rp-forced-update-msg">🔄 Nueva actualización obligatoria del sistema detectada. ' +
+            (secondsLeft > 2
+                ? 'Guarda tus cambios: el sistema se actualizará automáticamente en <strong>' + secondsLeft + 's</strong>.'
+                : 'Actualizando ahora para mantener la sincronización...') +
+            '</span>' +
+            '<button type="button" id="rp-forced-update-now" style="background:#FACC15;color:#111827;border:none;border-radius:8px;padding:6px 14px;font-weight:700;cursor:pointer;">Actualizar ahora</button>';
+        var btn = document.getElementById('rp-forced-update-now');
+        if (btn) btn.onclick = function () { applyForcedReload(targetVersion); };
+    }
+
+    function triggerForcedUpdate(targetVersion) {
+        if (updating) return;
+        updating = true;
+        var editingNow = isEditing();
+        var waitSeconds = editingNow ? 30 : 2;
+        showForcedUpdateBanner(targetVersion, waitSeconds);
+
+        if (!editingNow) {
+            setTimeout(function () { applyForcedReload(targetVersion); }, 1500);
+            return;
+        }
+
+        var remaining = waitSeconds;
+        countdownTimer = setInterval(function () {
+            remaining--;
+            if (!isEditing() || remaining <= 0) {
+                applyForcedReload(targetVersion);
+                return;
+            }
+            var msgEl = document.getElementById('rp-forced-update-msg');
+            if (msgEl) {
+                msgEl.innerHTML = '🔄 Nueva actualización obligatoria del sistema detectada. Guarda tus cambios: el sistema se actualizará automáticamente en <strong>' + remaining + 's</strong>.';
+            }
+        }, 1000);
+    }
+    window.__triggerForcedAppUpdate = triggerForcedUpdate;
+
     function check() {
-        if (busy) return;
+        if (busy || updating) return;
+        if (typeof navigator !== 'undefined' && navigator.webdriver) return;
         busy = true;
         fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
             .then(function (r) { return r.ok ? r.json() : null; })
@@ -5290,16 +5387,13 @@
                 if (!d || !d.version) return;
                 if (current === null) { current = d.version; return; }
                 if (d.version !== current) {
-                    if (isEditing()) return; // reintenta en el siguiente ciclo
-                    var u = new URL(location.href);
-                    u.searchParams.set('_v', d.version.slice(0, 8));
-                    location.replace(u.toString());
+                    triggerForcedUpdate(d.version);
                 }
             })
             .catch(function () { busy = false; });
     }
     check();
-    setInterval(check, 60000);
+    setInterval(check, 20000);
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
     window.addEventListener('online', check);
 })();

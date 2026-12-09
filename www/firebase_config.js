@@ -909,7 +909,8 @@
                     try {
                         window.FIREBASE_CONFIG.db.settings({
                             experimentalForceLongPolling: true,
-                            experimentalAutoDetectLongPolling: false
+                            experimentalAutoDetectLongPolling: false,
+                            merge: true
                         });
                     } catch (e) { console.warn('[Firebase] settings:', e && e.message); }
                 }
