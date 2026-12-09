@@ -878,7 +878,10 @@
     }
 
     // Inicializar cliente Firebase
-    window.initFirebaseClient = function() {
+    window.initFirebaseClient = function(forceReinit = false) {
+        if (!forceReinit && window.FIREBASE_CONFIG.client && window.FIREBASE_CONFIG.db) {
+            return window.FIREBASE_CONFIG.client;
+        }
         if (typeof window.firebase !== 'undefined' && typeof window.firebase.initializeApp === 'function') {
             try {
                 let app = null;
@@ -904,7 +907,10 @@
                 if (window.FIREBASE_CONFIG.db && typeof window.FIREBASE_CONFIG.db.settings === 'function' && !window.FIREBASE_CONFIG._settingsApplied) {
                     window.FIREBASE_CONFIG._settingsApplied = true;
                     try {
-                        window.FIREBASE_CONFIG.db.settings({ experimentalForceLongPolling: true, merge: true });
+                        window.FIREBASE_CONFIG.db.settings({
+                            experimentalForceLongPolling: true,
+                            experimentalAutoDetectLongPolling: false
+                        });
                     } catch (e) { console.warn('[Firebase] settings:', e && e.message); }
                 }
 
@@ -981,7 +987,7 @@
         if (cfg.appId) localStorage.setItem('rp_firebase_app_id', cfg.appId.trim());
 
         Object.assign(window.FIREBASE_CONFIG, cfg);
-        const client = window.initFirebaseClient();
+        const client = window.initFirebaseClient(true);
         return { success: true, client: client };
     };
 
