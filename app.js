@@ -1342,12 +1342,12 @@ function renderAdministracion() {
         if (typeof window.fetchProveedoresLockFromCloud === 'function') {
             window.fetchProveedoresLockFromCloud();
         }
-        const opsPromise = (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function')
-            ? Promise.resolve(window.fetchOperacionesFromCloud())
+        const provInitPromise = (!appState.isEditingProveedores && typeof window.fetchProveedoresDataFromCloud === 'function')
+            ? Promise.resolve(window.fetchProveedoresDataFromCloud())
             : Promise.resolve();
-        opsPromise.then(() => {
-            if (!appState.isEditingProveedores && typeof window.fetchProveedoresDataFromCloud === 'function') {
-                window.fetchProveedoresDataFromCloud();
+        provInitPromise.then(() => {
+            if (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function') {
+                return window.fetchOperacionesFromCloud();
             }
         });
         if (typeof window.syncAllOperacionesToProveedores === 'function') {
@@ -5047,6 +5047,24 @@ function broadcastProveedoresUpdate() {
 }
 window.broadcastProveedoresUpdate = broadcastProveedoresUpdate;
 
+function updateCloudProveedoresStatusCache(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    const map = new Map();
+    rows.forEach(r => {
+        if (!r) return;
+        const rawSt = String(r.p || r.estatus || '').trim().toLowerCase();
+        const st = (rawSt === 'pagado') ? 'PAGADO' : (rawSt === 'pendiente' ? 'PENDIENTE' : 'PROG');
+        const fp = (st === 'PAGADO') ? (r.fechaPago || '') : '';
+        const entry = { st, fp };
+        if (r.opRefId) map.set(r.opRefId, entry);
+        if (r.projectId && r.opRowIndex !== undefined) map.set(`${r.projectId}_${r.opRowIndex}`, entry);
+        if (r.op && r.opRowIndex !== undefined) map.set(`${String(r.op).trim().toLowerCase()}_${r.opRowIndex}`, entry);
+        if (r.op && r.opRowIndex === undefined && r.proveedor) map.set(`${String(r.op).trim().toLowerCase()}_${String(r.proveedor).trim().toLowerCase()}`, entry);
+    });
+    window._cloudProveedoresStatusCache = map;
+}
+window.updateCloudProveedoresStatusCache = updateCloudProveedoresStatusCache;
+
 async function fetchProveedoresDataFromCloud() {
     window.fetchProveedoresDataFromCloud = fetchProveedoresDataFromCloud;
     if (!window.isFirebaseActive || !window.isFirebaseActive()) return;
@@ -5068,6 +5086,7 @@ async function fetchProveedoresDataFromCloud() {
             try {
                 const parsed = JSON.parse(msgs[0].contenido);
                 if (Array.isArray(parsed) && parsed.length > 0) {
+                    updateCloudProveedoresStatusCache(parsed);
                     const rowMap = new Map();
                     parsed.forEach(r => {
                         if (!r) return;
@@ -5148,6 +5167,9 @@ async function fetchProveedoresDataFromCloud() {
                         }
                         if (typeof window.recalculateProveedoresTableTotals === 'function') {
                             window.recalculateProveedoresTableTotals();
+                        }
+                        if (appState.currentAdminFicha === 'visualizacion' && typeof window.renderVisualizacion === 'function') {
+                            window.renderVisualizacion();
                         }
                     }
                 }
@@ -5476,12 +5498,23 @@ function syncAllOperacionesToProveedores(preferCloudOps = false) {
                 if (!hasData) return;
 
                 const opRefId = `${p.id}_${idx}`;
-                // Priorizar el estatus real guardado en Operaciones (nube) sobre caché local de Proveedores para que nunca revierta Pagados a Programado
+                // Control de Proveedores (cloud_sync_proveedores_data) es la única fuente editable de estatus de pago (Pendiente/Programado/Pagado).
+                // Priorizar la caché autoritativa de nube para evitar ping-pong PAGADO <-> PROG cuando Operaciones aún tiene un estatus previo.
+                const cloudCache = window._cloudProveedoresStatusCache;
+                const cloudProvEntry = cloudCache ? (
+                    cloudCache.get(opRefId) ||
+                    cloudCache.get(`${p.id}_${idx}`) ||
+                    cloudCache.get(`${String(projOp).trim().toLowerCase()}_${idx}`) ||
+                    (provName ? cloudCache.get(`${String(projOp).trim().toLowerCase()}_${provName.toLowerCase()}`) : null) ||
+                    null
+                ) : null;
                 const opSt = (item.p && String(item.p).trim()) || (item.estatus && String(item.estatus).trim()) || '';
                 const mapSt = statusMap.get(opRefId) ||
                               statusMap.get(`${p.id}_${idx}`) ||
                               statusMap.get(`${String(projOp).trim().toLowerCase()}_${idx}`) || '';
-                const rawSaved = preferCloudOps ? (opSt || mapSt || 'PROG') : (opSt || mapSt || 'PROG');
+                const rawSaved = (cloudProvEntry && cloudProvEntry.st)
+                    ? cloudProvEntry.st
+                    : (preferCloudOps ? (opSt || mapSt || 'PROG') : (opSt || mapSt || 'PROG'));
                 const rawSavedLower = String(rawSaved || '').trim().toLowerCase();
                 let savedStatus = 'PROG';
                 if (rawSavedLower === 'pagado') {
@@ -5496,7 +5529,9 @@ function syncAllOperacionesToProveedores(preferCloudOps = false) {
                 const mapFp = fechaPagoMap.has(opRefId) ? fechaPagoMap.get(opRefId) :
                               (fechaPagoMap.has(`${p.id}_${idx}`) ? fechaPagoMap.get(`${p.id}_${idx}`) :
                               (fechaPagoMap.has(`${String(projOp).trim().toLowerCase()}_${idx}`) ? fechaPagoMap.get(`${String(projOp).trim().toLowerCase()}_${idx}`) : ''));
-                const rawFp = preferCloudOps ? (opFp || mapFp || '') : (opFp || mapFp || '');
+                const rawFp = (cloudProvEntry && cloudProvEntry.fp)
+                    ? cloudProvEntry.fp
+                    : (preferCloudOps ? (opFp || mapFp || '') : (opFp || mapFp || ''));
                 const savedFechaPago = isPagado ? (rawFp || '') : '';
 
                 // Mantener sincronizado el objeto del proyecto en memoria
@@ -5843,28 +5878,37 @@ async function saveEditingProveedores(isAuto = false) {
     // Persistir desbloqueo en la nube de forma paralela
     syncProveedoresLockToCloud(false, null, null, unlockTime);
 
-    // 2. Sincronizar hacia Operaciones los cambios confirmados
+    // 2. Actualizar caché autoritativa y sincronizar hacia Operaciones en un solo lote (evita 63 broadcasts y demoras de 600ms)
+    if (Array.isArray(appState.proveedores)) {
+        updateCloudProveedoresStatusCache(appState.proveedores);
+    }
     if (typeof window.syncProveedorRowBackToOperaciones === 'function' && Array.isArray(appState.proveedores)) {
         appState.proveedores.forEach(r => {
             if (r && String(r.p || r.estatus || '').trim().toLowerCase() !== 'pagado') {
                 r.fechaPago = '';
             }
-            window.syncProveedorRowBackToOperaciones(r);
+            window.syncProveedorRowBackToOperaciones(r, true);
         });
     }
 
     registerSectionMovementDate('gastosProv');
 
-    // Guardar en almacenamiento y nube en segundo plano sin demorar el desbloqueo
+    // Guardar en almacenamiento y nube inmediatamente (Proveedores + Operaciones modificados)
     saveToStorage();
     try {
         localStorage.setItem('rp_proveedores_data', JSON.stringify(appState.proveedores));
-        localStorage.setItem('rp_operaciones_proyectos', JSON.stringify(appState.operacionesProyectos));
+        const safeOps = typeof stripLargeDocsFromProjectList === 'function'
+            ? stripLargeDocsFromProjectList(appState.operacionesProyectos || [])
+            : (appState.operacionesProyectos || []);
+        localStorage.setItem('rp_operaciones_proyectos', JSON.stringify(safeOps));
         localStorage.setItem('rp_proveedor_names', JSON.stringify(appState.proveedorNamesList || []));
     } catch (e) {}
 
     if (typeof syncProveedoresToCloud === 'function') {
         syncProveedoresToCloud(true);
+    }
+    if (typeof window.syncOperacionesToCloud === 'function') {
+        window.syncOperacionesToCloud(true);
     }
     if (typeof syncProveedoresCatalogToCloud === 'function') {
         syncProveedoresCatalogToCloud();
@@ -5931,16 +5975,26 @@ function updateProveedoresEditButtonsUI() {
     // Si este cliente está editando activamente, NUNCA debe marcarse como bloqueado
     const isLockedByOther = !appState.isEditingProveedores && Boolean(appState.proveedoresLockedBy && appState.proveedoresLockedBy.isLocked !== false && appState.proveedoresLockedBy.userId !== currentUserId);
 
+    const nextProvBtnHtml = isLockedByOther
+        ? `<span class="material-symbols-outlined" style="font-size: 18px;">lock</span> Bloqueado`
+        : (appState.isEditingProveedores
+            ? `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editando...`
+            : `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editar`);
+
     if (isLockedByOther) {
         if (tableContainer) tableContainer.classList.add("tabla-bloqueada-editando");
         if (banner) {
-            banner.style.display = "flex";
-            if (bannerText) bannerText.innerText = `Esta tabla está siendo editada por ${appState.proveedoresLockedBy.userName || 'otro usuario'}`;
+            if (banner.style.display !== "flex") banner.style.display = "flex";
+            const lockTxt = `Esta tabla está siendo editada por ${appState.proveedoresLockedBy.userName || 'otro usuario'}`;
+            if (bannerText && bannerText.innerText !== lockTxt) bannerText.innerText = lockTxt;
         }
         if (btnEdit) {
             btnEdit.disabled = true;
             btnEdit.classList.remove("active-editing");
-            btnEdit.innerHTML = `<span class="material-symbols-outlined" style="font-size: 18px;">lock</span> Bloqueado`;
+            if (btnEdit.dataset.lastRenderedHtml !== nextProvBtnHtml) {
+                btnEdit.dataset.lastRenderedHtml = nextProvBtnHtml;
+                btnEdit.innerHTML = nextProvBtnHtml;
+            }
             btnEdit.style.cursor = "not-allowed";
             btnEdit.style.opacity = "0.5";
             btnEdit.title = `Esta tabla está siendo editada por ${appState.proveedoresLockedBy.userName || 'otro usuario'}`;
@@ -5957,11 +6011,14 @@ function updateProveedoresEditButtonsUI() {
         }
     } else if (appState.isEditingProveedores) {
         if (tableContainer) tableContainer.classList.remove("tabla-bloqueada-editando");
-        if (banner) banner.style.display = "none";
+        if (banner && banner.style.display !== "none") banner.style.display = "none";
         if (btnEdit) {
             btnEdit.disabled = true;
             btnEdit.classList.add("active-editing");
-            btnEdit.innerHTML = `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editando...`;
+            if (btnEdit.dataset.lastRenderedHtml !== nextProvBtnHtml) {
+                btnEdit.dataset.lastRenderedHtml = nextProvBtnHtml;
+                btnEdit.innerHTML = nextProvBtnHtml;
+            }
             btnEdit.style.cursor = "default";
             btnEdit.style.opacity = "1";
             btnEdit.title = "Modo de edición activo";
@@ -5979,11 +6036,14 @@ function updateProveedoresEditButtonsUI() {
         }
     } else {
         if (tableContainer) tableContainer.classList.remove("tabla-bloqueada-editando");
-        if (banner) banner.style.display = "none";
+        if (banner && banner.style.display !== "none") banner.style.display = "none";
         if (btnEdit) {
             btnEdit.disabled = false;
             btnEdit.classList.remove("active-editing");
-            btnEdit.innerHTML = `<span class="material-symbols-outlined" style="font-size: 18px;">edit</span> Editar`;
+            if (btnEdit.dataset.lastRenderedHtml !== nextProvBtnHtml) {
+                btnEdit.dataset.lastRenderedHtml = nextProvBtnHtml;
+                btnEdit.innerHTML = nextProvBtnHtml;
+            }
             btnEdit.style.cursor = "pointer";
             btnEdit.style.opacity = "1";
             btnEdit.title = "Habilitar edición de proveedores y estatus";
@@ -10521,6 +10581,7 @@ function setupRealtimeSubscriptions() {
             return r;
         });
         if (validProv.length > 0) {
+            updateCloudProveedoresStatusCache(validProv);
             appState.proveedores = validProv;
             saveToStorage();
             if (appState.currentAdminFicha === 'proveedores') {
@@ -11329,11 +11390,11 @@ function setupRealtimeSubscriptions() {
                         }
                     } else if (appState.currentAdminFicha === 'proveedores') {
                         if (!appState.isEditingProveedores) {
-                            if (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function') {
-                                await window.fetchOperacionesFromCloud();
-                            }
                             if (typeof window.fetchProveedoresDataFromCloud === 'function') {
                                 await window.fetchProveedoresDataFromCloud();
+                            }
+                            if (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function') {
+                                await window.fetchOperacionesFromCloud();
                             }
                         }
                         if (typeof window.fetchProveedoresLockFromCloud === 'function') {
@@ -11529,6 +11590,17 @@ async function fetchCloudData() {
         // Sincronizar tareas
         await fetchTasksFromCloud();
 
+        // Sincronizar primero estatus autoritativo de Proveedores antes de fusionar Operaciones (evita ping-pong PAGADO <-> PROG)
+        if (typeof window.fetchProveedoresCatalogFromCloud === 'function') {
+            await window.fetchProveedoresCatalogFromCloud();
+        }
+        if (!appState.isEditingProveedores && typeof window.fetchProveedoresDataFromCloud === 'function') {
+            await window.fetchProveedoresDataFromCloud();
+        }
+        if (typeof window.fetchProveedoresLockFromCloud === 'function') {
+            await window.fetchProveedoresLockFromCloud();
+        }
+
         // Sincronizar proyectos de Operaciones (nube <-> local)
         if (!appState.isEditingOperacionesDetail && typeof window.fetchOperacionesFromCloud === 'function') {
             await window.fetchOperacionesFromCloud();
@@ -11548,17 +11620,6 @@ async function fetchCloudData() {
         }
         if (typeof window.fetchConsecutivoLockFromCloud === 'function') {
             await window.fetchConsecutivoLockFromCloud();
-        }
-
-        // Sincronizar catálogo y datos de Proveedores (nube <-> local para todos los usuarios)
-        if (typeof window.fetchProveedoresCatalogFromCloud === 'function') {
-            await window.fetchProveedoresCatalogFromCloud();
-        }
-        if (typeof window.fetchProveedoresDataFromCloud === 'function') {
-            await window.fetchProveedoresDataFromCloud();
-        }
-        if (typeof window.fetchProveedoresLockFromCloud === 'function') {
-            await window.fetchProveedoresLockFromCloud();
         }
 
         // Sincronizar registros de Nóminas Quincenales (nube <-> local para todos los dispositivos)
