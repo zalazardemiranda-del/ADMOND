@@ -5024,7 +5024,7 @@ function syncProveedoresToCloud(forceImmediate = false) {
 }
 window.syncProveedoresToCloud = syncProveedoresToCloud;
 
-function broadcastProveedoresUpdate() {
+function broadcastProveedoresUpdate(skipCloudSync = false) {
     window.broadcastProveedoresUpdate = broadcastProveedoresUpdate;
     window._lastLocalProveedoresSyncTime = Date.now();
     if (window.chatRealtimeChannel) {
@@ -5043,7 +5043,9 @@ function broadcastProveedoresUpdate() {
             console.warn("⚠️ Error broadcasting proveedores update:", e);
         }
     }
-    syncProveedoresToCloud();
+    if (!skipCloudSync) {
+        syncProveedoresToCloud();
+    }
 }
 window.broadcastProveedoresUpdate = broadcastProveedoresUpdate;
 
@@ -5858,12 +5860,78 @@ async function saveEditingProveedores(isAuto = false) {
     window._lastLocalProveedoresSyncTime = unlockTime;
     window._lastLocalOperacionesSyncTime = unlockTime;
 
+    const prevSnap = Array.isArray(appState._proveedoresSnapshot) ? appState._proveedoresSnapshot : null;
+
     // 1. DESBLOQUEO INMEDIATO LOCAL Y HACIA OTROS DISPOSITIVOS (< 50ms)
     appState.isEditingProveedores = false;
     appState.proveedoresLockedBy = null;
     appState._proveedoresSnapshot = null;
     appState._operacionesSnapshotProv = null;
     appState._proveedorNamesListSnapshot = null;
+
+    // 1b. Fusión segura por diff: solo sobrescribir en la nube las filas que ESTE usuario realmente editó,
+    // preservando cualquier 'PAGADO' u otro cambio guardado recientemente por otro compañero en filas no tocadas.
+    if (prevSnap && Array.isArray(appState.proveedores) && window.isFirebaseActive && window.isFirebaseActive()) {
+        const client = window.FIREBASE_CONFIG?.client;
+        if (client) {
+            try {
+                const rowKeyOf = (r) => {
+                    if (!r) return null;
+                    if (r.opRefId) return String(r.opRefId);
+                    if (r.projectId && r.opRowIndex !== undefined) return `${r.projectId}_${r.opRowIndex}`;
+                    if (r.op && r.opRowIndex !== undefined) return `${String(r.op).trim().toLowerCase()}_${r.opRowIndex}`;
+                    return null;
+                };
+                const normStOf = (r) => {
+                    const s = String(r?.p || r?.estatus || '').trim().toLowerCase();
+                    return s === 'pagado' ? 'PAGADO' : (s === 'pendiente' ? 'PENDIENTE' : 'PROG');
+                };
+                const snapByKey = new Map();
+                prevSnap.forEach(sr => {
+                    const k = rowKeyOf(sr);
+                    if (k) snapByKey.set(k, sr);
+                });
+                const editedKeys = new Set();
+                appState.proveedores.forEach(lr => {
+                    const k = rowKeyOf(lr);
+                    if (!k) return;
+                    const sr = snapByKey.get(k);
+                    if (!sr || normStOf(sr) !== normStOf(lr) || String(sr.fechaPago || '') !== String(lr.fechaPago || '') || String(sr.facturaProveedor || '') !== String(lr.facturaProveedor || '')) {
+                        editedKeys.add(k);
+                    }
+                });
+                const { data: latestMsgs } = await client.from('messages')
+                    .select('contenido, created_at')
+                    .eq('chat_id', '__cloud_sync_proveedores_data__')
+                    .order('created_at', { ascending: false })
+                    .limit(1);
+                if (latestMsgs && latestMsgs.length > 0 && latestMsgs[0].contenido) {
+                    const cloudRows = JSON.parse(latestMsgs[0].contenido);
+                    if (Array.isArray(cloudRows) && cloudRows.length > 0) {
+                        const cloudByKey = new Map();
+                        cloudRows.forEach(cr => {
+                            const k = rowKeyOf(cr);
+                            if (k) cloudByKey.set(k, cr);
+                        });
+                        appState.proveedores.forEach(lr => {
+                            const k = rowKeyOf(lr);
+                            if (!k || editedKeys.has(k)) return;
+                            const cr = cloudByKey.get(k);
+                            if (!cr) return;
+                            const cSt = normStOf(cr);
+                            if (normStOf(lr) !== cSt) {
+                                lr.p = cSt;
+                                lr.estatus = cSt;
+                                lr.fechaPago = cSt === 'PAGADO' ? (cr.fechaPago || '') : '';
+                            } else if (cSt === 'PAGADO' && cr.fechaPago && !lr.fechaPago) {
+                                lr.fechaPago = cr.fechaPago;
+                            }
+                        });
+                    }
+                }
+            } catch (eMergeProv) {}
+        }
+    }
 
     updateProveedoresEditButtonsUI();
     renderProveedorChips();
@@ -5914,7 +5982,7 @@ async function saveEditingProveedores(isAuto = false) {
         syncProveedoresCatalogToCloud();
     }
     if (typeof broadcastProveedoresUpdate === 'function') {
-        broadcastProveedoresUpdate();
+        broadcastProveedoresUpdate(true);
     }
 
     if (!isAuto && typeof showCustomNotification === 'function') {
@@ -14991,10 +15059,12 @@ function syncAllOperacionesToConsecutivo() {
                 return [p.id, p.consecutivo, p.numConsecutivo, p.numProyecto].some(k => k && String(k).trim().toLowerCase() === refLower);
             });
             if (existing) {
-                // Sincronizar factura bidireccionalmente entre Consecutivo y Operaciones
+                // Sincronizar factura bidireccionalmente entre Consecutivo y Operaciones (respetando borrado explícito)
                 const rowFac = String(row.factura || '').trim();
                 const pFac = String(existing.numFactura || existing.factura || '').trim();
-                if (rowFac && rowFac !== '-' && (!pFac || pFac === '-')) {
+                if (existing._facturaCleared === true && !pFac) {
+                    if (rowFac) row.factura = '';
+                } else if (rowFac && rowFac !== '-' && (!pFac || pFac === '-')) {
                     existing.numFactura = rowFac;
                     existing.factura = rowFac;
                     opChanged = true;
@@ -15150,10 +15220,18 @@ function syncProjectToConsecutivo(p, shouldRender = false) {
     }
 
     row.referenciaOp = projId;
-    if (facNum) row.factura = facNum;
+    if (facNum) {
+        row.factura = facNum;
+    } else if (p._facturaCleared === true) {
+        row.factura = '';
+    }
     if (p.fechaInicio || p.fechaEmision) row.fechaEmision = p.fechaInicio || p.fechaEmision;
     if (clienteName) row.cliente = clienteName;
-    if (oc) row.folioCliente = oc;
+    if (oc) {
+        row.folioCliente = oc;
+    } else if (p._ocCleared === true) {
+        row.folioCliente = '';
+    }
     if (sub > 0 || iva > 0 || tot > 0) {
         row.subtotal = sub;
         row.iva = iva;
@@ -15882,10 +15960,28 @@ function mergeOperacionesProjects(cloudList, forceRealtime = false) {
                 merged.fechaArchivadoDisplay = local.fechaArchivadoDisplay || cp.fechaArchivadoDisplay || new Date().toLocaleDateString('es-MX');
             }
 
-            // 1. Campos de cabecera (Factura, OC, Consecutivo, Cliente)
+            // 1. Campos de cabecera (Factura, OC, Consecutivo, Cliente) — respetar borrado explícito de Factura/OC
+            const cloudClearedFac = cp._facturaCleared === true && !String(cp.numFactura || cp.factura || '').trim();
+            const cloudHasRealFac = Boolean(String(cp.numFactura || cp.factura || '').trim() && String(cp.numFactura || cp.factura || '').trim() !== '-');
+            const localClearedFac = local._facturaCleared === true && !String(local.numFactura || local.factura || '').trim();
+            const isFacturaCleared = cloudClearedFac || (localClearedFac && !cloudHasRealFac);
+
+            const cloudClearedOc = cp._ocCleared === true && !String(cp.numOC || '').trim();
+            const cloudHasRealOc = Boolean(String(cp.numOC || '').trim() && String(cp.numOC || '').trim() !== '-');
+            const localClearedOc = local._ocCleared === true && !String(local.numOC || '').trim();
+            const isOcCleared = cloudClearedOc || (localClearedOc && !cloudHasRealOc);
+
             ['numFactura', 'factura', 'numOC', 'cliente', 'nombreCliente', 'tipoProyecto', 'servicioName', 'fechaInicio', 'fechaInicioDisplay', 'estatus'].forEach(f => {
                 if (f === 'estatus' && merged.archivado === true) {
                     merged.estatus = 'CERRADO';
+                    return;
+                }
+                if ((f === 'numFactura' || f === 'factura') && isFacturaCleared) {
+                    merged[f] = '';
+                    return;
+                }
+                if (f === 'numOC' && isOcCleared) {
+                    merged[f] = '';
                     return;
                 }
                 const lVal = (local[f] !== undefined && local[f] !== null) ? String(local[f]).trim() : '';
@@ -15900,12 +15996,25 @@ function mergeOperacionesProjects(cloudList, forceRealtime = false) {
                 }
             });
 
-            // Normalización de Factura: si alguno de los campos o fuentes tiene una factura real, preservarla en ambos
-            const resolvedFactura = [merged.numFactura, merged.factura, local.numFactura, local.factura, cp.numFactura, cp.factura]
-                .filter(x => x && typeof x === 'string' && x.trim() !== '' && x.trim() !== '-')[0];
-            if (resolvedFactura) {
-                merged.numFactura = resolvedFactura.trim();
-                merged.factura = resolvedFactura.trim();
+            if (isFacturaCleared) {
+                merged.numFactura = '';
+                merged.factura = '';
+                merged._facturaCleared = true;
+            } else {
+                merged._facturaCleared = false;
+                // Normalización de Factura: si alguno de los campos o fuentes tiene una factura real, preservarla en ambos
+                const resolvedFactura = [merged.numFactura, merged.factura, local.numFactura, local.factura, cp.numFactura, cp.factura]
+                    .filter(x => x && typeof x === 'string' && x.trim() !== '' && x.trim() !== '-')[0];
+                if (resolvedFactura) {
+                    merged.numFactura = resolvedFactura.trim();
+                    merged.factura = resolvedFactura.trim();
+                }
+            }
+            if (isOcCleared) {
+                merged.numOC = '';
+                merged._ocCleared = true;
+            } else if (merged.numOC && String(merged.numOC).trim()) {
+                merged._ocCleared = false;
             }
 
             // Preservar consecutivo más específico (por ej. si tiene sufijo -F)
@@ -17277,6 +17386,9 @@ function getOperacionesProjectFacturaDisplay(p) {
     if (candidates.length > 0) {
         return candidates[0].trim();
     }
+    if (p._facturaCleared === true) {
+        return '-';
+    }
     // 2. Buscar en Consecutivo por referenciaOp o id de proyecto
     const pKeys = [p.consecutivo, p.numConsecutivo, p.numProyecto, p.id].filter(Boolean).map(x => String(x).trim().toLowerCase());
     if (Array.isArray(appState.consecutivo)) {
@@ -17434,7 +17546,7 @@ function renderOperaciones() {
             return false;
         });
 
-        if (rowInConsecutivo) {
+        if (rowInConsecutivo && p._facturaCleared !== true) {
             const cFac = String(rowInConsecutivo.factura || '').trim();
             if (cFac && cFac !== '-' && (!p.factura || p.factura === '-' || !p.numFactura || p.numFactura === '-')) {
                 p.factura = cFac;
@@ -17443,7 +17555,7 @@ function renderOperaciones() {
         }
 
         // Si aún no tiene factura, verificar si un expediente hermano con la misma raíz ya la tiene (ej. RDP2610182-E y RDP2610182-F)
-        if (!p.factura || p.factura === '-' || !p.numFactura || p.numFactura === '-') {
+        if (p._facturaCleared !== true && (!p.factura || p.factura === '-' || !p.numFactura || p.numFactura === '-')) {
             const baseConsec = String(p.consecutivo || p.numProyecto || p.id || '').replace(/-[a-z]$/i, '').trim().toLowerCase();
             if (baseConsec) {
                 const sibling = proyectos.find(x => {
@@ -18118,12 +18230,16 @@ async function saveEditingOperacionesProject() {
     const clienteVal = document.getElementById("op-cliente-input")?.value;
     const lavadoClienteVal = document.getElementById("op-step1-lavado-cliente")?.value;
 
-    if (facturaVal !== undefined && facturaVal.trim()) {
-        p.numFactura = facturaVal.trim();
-        p.factura = facturaVal.trim();
+    if (facturaVal !== undefined) {
+        const cleanFac = facturaVal.trim();
+        p.numFactura = cleanFac;
+        p.factura = cleanFac;
+        p._facturaCleared = !cleanFac;
     }
-    if (ocVal !== undefined && ocVal.trim()) {
-        p.numOC = ocVal.trim();
+    if (ocVal !== undefined) {
+        const cleanOc = ocVal.trim();
+        p.numOC = cleanOc;
+        p._ocCleared = !cleanOc;
     }
     const prevDocId = String(p.id || '').trim();
     const currentCons = (consecutivoVal && consecutivoVal.trim()) || p.consecutivo || p.numConsecutivo || p.numProyecto || p.id;
@@ -18141,16 +18257,16 @@ async function saveEditingOperacionesProject() {
         if (p.infoLavado) p.infoLavado.clienteFacturar = finalCliente;
     }
 
-    // Sincronizar info viaje
+    // Sincronizar info viaje (permitiendo vaciar campos borrados por el usuario)
     const termVal = document.getElementById("op-step1-terminal")?.value;
     const mblVal = document.getElementById("op-step1-mbl")?.value;
     const destVal = document.getElementById("op-step1-destino")?.value;
     const obsVal = document.getElementById("op-step1-obs")?.value;
     if (!p.infoViaje) p.infoViaje = {};
-    if (termVal !== undefined && termVal.trim()) p.infoViaje.terminal = termVal.trim();
-    if (mblVal !== undefined && mblVal.trim()) p.infoViaje.mblMawb = mblVal.trim();
-    if (destVal !== undefined && destVal.trim()) p.infoViaje.destino = destVal.trim();
-    if (obsVal !== undefined && obsVal.trim()) p.infoViaje.observaciones = obsVal.trim();
+    if (termVal !== undefined) p.infoViaje.terminal = termVal.trim();
+    if (mblVal !== undefined) p.infoViaje.mblMawb = mblVal.trim();
+    if (destVal !== undefined) p.infoViaje.destino = destVal.trim();
+    if (obsVal !== undefined) p.infoViaje.observaciones = obsVal.trim();
 
     if (typeof recalcPartidasTotals === 'function') {
         recalcPartidasTotals(p);
@@ -18752,11 +18868,13 @@ function updateProjectHeaderField(key, val) {
 
     if (key === 'numFactura') {
         p.factura = val;
+        p._facturaCleared = !String(val || '').trim();
         const fInput = document.getElementById("op-step1-factura-num");
         if (fInput && document.activeElement !== fInput) fInput.value = val || "";
         document.querySelectorAll("#op-step3-num-factura, #op-step4-num-factura, #op-step5-num-factura").forEach(el => el.innerText = val || "-");
     }
     if (key === 'numOC') {
+        p._ocCleared = !String(val || '').trim();
         const ocInput = document.getElementById("op-step1-oc-num");
         if (ocInput && document.activeElement !== ocInput) ocInput.value = val || "";
         document.querySelectorAll("#op-step3-num-oc, #op-step4-num-oc, #op-step5-num-oc").forEach(el => el.innerText = val || "-");
