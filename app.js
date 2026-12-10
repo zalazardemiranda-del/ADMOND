@@ -5438,7 +5438,18 @@ function syncAllOperacionesToProveedores(preferCloudOps = false) {
     const newProveedoresList = [];
 
     if (Array.isArray(appState.operacionesProyectos) && appState.operacionesProyectos.length > 0) {
-        appState.operacionesProyectos.forEach(p => {
+        const orderedProjects = appState.operacionesProyectos.slice().sort((a, b) => {
+            if (typeof window.compareOperacionesProjectsCanonical === 'function') {
+                return window.compareOperacionesProjectsCanonical(a, b);
+            }
+            const dateA = typeof getOperacionesProjectDateValue === 'function' ? getOperacionesProjectDateValue(a) : 0;
+            const dateB = typeof getOperacionesProjectDateValue === 'function' ? getOperacionesProjectDateValue(b) : 0;
+            if (dateB !== dateA) return dateB - dateA;
+            const consA = String(a?.consecutivo || a?.numConsecutivo || a?.numProyecto || a?.id || '');
+            const consB = String(b?.consecutivo || b?.numConsecutivo || b?.numProyecto || b?.id || '');
+            return consB.localeCompare(consA, undefined, { numeric: true, sensitivity: 'base' });
+        });
+        orderedProjects.forEach(p => {
             if (!p) return;
             if (typeof isProjectGenerado === 'function' && !isProjectGenerado(p)) return;
             const projOp = p.numProyecto || p.consecutivo || p.numConsecutivo || p.id;
@@ -5575,7 +5586,8 @@ function syncAllOperacionesToProveedores(preferCloudOps = false) {
                     op: projOp,
                     opRefId: opRefId,
                     opRowIndex: idx,
-                    projectId: p.id
+                    projectId: p.id,
+                    projectDate: typeof getOperacionesProjectDateValue === 'function' ? getOperacionesProjectDateValue(p) : 0
                 });
 
                 if (provName && !appState.proveedorNamesList.some(n => n.toLowerCase() === provName.toLowerCase())) {
@@ -6461,6 +6473,52 @@ function renderProveedores() {
             }
         }
     }
+
+    // Ordenamiento unificado y determinista para que TODOS los dispositivos (PC, Mac, iPad, móvil) vean exactamente el mismo orden
+    const projectDateByKey = new Map();
+    if (Array.isArray(appState.operacionesProyectos)) {
+        appState.operacionesProyectos.forEach(proj => {
+            if (!proj) return;
+            const dVal = typeof getOperacionesProjectDateValue === 'function' ? getOperacionesProjectDateValue(proj) : 0;
+            [proj.id, proj.consecutivo, proj.numConsecutivo, proj.numProyecto].forEach(k => {
+                if (k) projectDateByKey.set(String(k).trim().toUpperCase(), dVal);
+            });
+        });
+    }
+    const getProvRowSortDate = (r) => {
+        if (!r) return 0;
+        const k1 = r.projectId ? String(r.projectId).trim().toUpperCase() : '';
+        const k2 = r.op ? String(r.op).trim().toUpperCase() : '';
+        if (k1 && projectDateByKey.has(k1)) return projectDateByKey.get(k1);
+        if (k2 && projectDateByKey.has(k2)) return projectDateByKey.get(k2);
+        if (typeof r.projectDate === 'number' && r.projectDate > 0) return r.projectDate;
+        if (r.fecha && /^\d{4}-\d{2}-\d{2}/.test(String(r.fecha))) {
+            const t = new Date(String(r.fecha).slice(0, 10)).getTime();
+            if (!isNaN(t)) return t;
+        }
+        return 0;
+    };
+    list.sort((a, b) => {
+        const aManual = !a.opRefId && !a.projectId && !a.op;
+        const bManual = !b.opRefId && !b.projectId && !b.op;
+        if (aManual !== bManual) return aManual ? 1 : -1;
+        const dateA = getProvRowSortDate(a);
+        const dateB = getProvRowSortDate(b);
+        if (dateB !== dateA) return dateB - dateA;
+        const opA = String(a.op || a.projectId || '');
+        const opB = String(b.op || b.projectId || '');
+        if (opA !== opB) {
+            const opCmp = opB.localeCompare(opA, undefined, { numeric: true, sensitivity: 'base' });
+            if (opCmp !== 0) return opCmp;
+        }
+        const idxA = (a.opRowIndex !== undefined && a.opRowIndex !== null) ? Number(a.opRowIndex) : 999999;
+        const idxB = (b.opRowIndex !== undefined && b.opRowIndex !== null) ? Number(b.opRowIndex) : 999999;
+        if (idxA !== idxB) return idxA - idxB;
+        const fpA = String(a.facturaProveedor || a.folioFF || a.facturaNum || '');
+        const fpB = String(b.facturaProveedor || b.folioFF || b.facturaNum || '');
+        if (fpA !== fpB) return fpA.localeCompare(fpB, undefined, { numeric: true, sensitivity: 'base' });
+        return String(a.proveedor || '').localeCompare(String(b.proveedor || ''), undefined, { sensitivity: 'base' });
+    });
 
     // Evitar reemplazar el DOM de la tabla si los datos y el modo de edición son idénticos (previene parpadeo/pestañeo)
     const renderSig = JSON.stringify({
@@ -16551,7 +16609,20 @@ function cleanOperacionesLegacyData(proyectos) {
             });
         }
     });
+
+    // Ordenamiento canónico unificado para que PC, Mac, iPad y móviles siempre mantengan el mismo orden de proyectos
+    proyectos.sort(compareOperacionesProjectsCanonical);
 }
+
+function compareOperacionesProjectsCanonical(a, b) {
+    const dateA = typeof getOperacionesProjectDateValue === 'function' ? getOperacionesProjectDateValue(a) : 0;
+    const dateB = typeof getOperacionesProjectDateValue === 'function' ? getOperacionesProjectDateValue(b) : 0;
+    if (dateB !== dateA) return dateB - dateA;
+    const consA = String(a?.consecutivo || a?.numConsecutivo || a?.numProyecto || a?.id || '');
+    const consB = String(b?.consecutivo || b?.numConsecutivo || b?.numProyecto || b?.id || '');
+    return consB.localeCompare(consA, undefined, { numeric: true, sensitivity: 'base' });
+}
+window.compareOperacionesProjectsCanonical = compareOperacionesProjectsCanonical;
 
 // =================================================================================
 // BLOQUEO EXCLUSIVO DE PROYECTOS EN OPERACIONES, RESOLUCIÓN DE CARRERA Y DESPLIEGUE
