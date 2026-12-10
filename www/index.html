@@ -218,7 +218,7 @@
 
                     <li>
 
-                        <a href="#" class="nav-item active" id="nav-tasks" onclick="switchTab('tasks')" title="Tablero de Tareas">
+                        <a href="javascript:void(0)" role="button" class="nav-item active" id="nav-tasks" onclick="event.preventDefault(); switchTab('tasks'); return false;" title="Tablero de Tareas">
 
                             <span class="material-symbols-outlined">assignment</span>
 
@@ -230,7 +230,7 @@
 
                     <li id="sidebar-item-operaciones">
 
-                        <a href="#" class="nav-item" id="nav-operaciones" onclick="switchTab('operaciones')" title="Operaciones">
+                        <a href="javascript:void(0)" role="button" class="nav-item" id="nav-operaciones" onclick="event.preventDefault(); switchTab('operaciones'); return false;" title="Operaciones">
 
                             <svg class="nav-ship-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                                 <rect x="7.2" y="2.2" width="4.4" height="3.2" rx="0.4" fill="currentColor"/>
@@ -252,7 +252,7 @@
 
                     <li id="sidebar-item-visualizacion">
 
-                        <a href="#" class="nav-item" id="nav-visualizacion" onclick="switchTab('visualizacion')" title="Visualización">
+                        <a href="javascript:void(0)" role="button" class="nav-item" id="nav-visualizacion" onclick="event.preventDefault(); switchTab('visualizacion'); return false;" title="Visualización">
 
                             <span class="material-symbols-outlined">pie_chart</span>
 
@@ -264,7 +264,7 @@
 
                     <li id="sidebar-item-administracion">
 
-                        <a href="#" class="nav-item" id="nav-administracion" onclick="switchTab('administracion')" title="Administración">
+                        <a href="javascript:void(0)" role="button" class="nav-item" id="nav-administracion" onclick="event.preventDefault(); switchTab('administracion'); return false;" title="Administración">
 
                             <span class="material-symbols-outlined">paid</span>
 
@@ -276,7 +276,7 @@
 
                     <li id="sidebar-item-users" style="display: none !important;">
 
-                        <a href="#" class="nav-item" id="nav-users" onclick="switchTab('users')" title="Usuarios">
+                        <a href="javascript:void(0)" role="button" class="nav-item" id="nav-users" onclick="event.preventDefault(); switchTab('users'); return false;" title="Usuarios">
 
                             <span class="material-symbols-outlined">group</span>
 
@@ -5263,18 +5263,43 @@
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-    <script src="firebase_config.js?v=14499841"></script>
+    <script src="firebase_config.js?v=6c341c77"></script>
     <!-- backup_data.js removido por seguridad y rendimiento -->
 
     <script src="consecutivo_data.js?v=285df872"></script>
 
     <script src="schema.js?v=c644e61d"></script>
-    <script src="app.js?v=1bcf503b"></script>
+    <script src="app.js?v=a237dfed"></script>
 
 <script>
-/* Actualización forzosa en producción: garantiza que todas las PCs/tablets corran la misma versión. */
+/* Actualización forzosa en producción (segura para iPad/iOS PWA, Safari, Brave y Escritorio). */
 (function () {
-    window.__APP_BUILD_VERSION__ = "03a9cc324c5cfc7296b4442b88c1f93b";
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    var isIOS = /iPad|iPhone|iPod/.test(ua) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var isStandalone = Boolean(
+        (typeof window !== 'undefined' && window.navigator && window.navigator.standalone === true) ||
+        (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    );
+    var isNativeCapacitor = location.protocol === 'capacitor:' || location.protocol === 'file:' || Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+
+    // En iOS/iPad PWA standalone: limpiar ?_v= de la barra y bloquear cualquier <a href="#"> huérfano para que nunca abra otra ventana del navegador
+    if ((isIOS || isStandalone) && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+        try {
+            var initUrl = new URL(location.href);
+            if (initUrl.searchParams.has('_v')) {
+                initUrl.searchParams.delete('_v');
+                history.replaceState(null, '', initUrl.pathname + initUrl.search + initUrl.hash);
+            }
+        } catch (e) {}
+    }
+    document.addEventListener('click', function (ev) {
+        var anchor = ev.target && ev.target.closest ? ev.target.closest('a[href="#"]') : null;
+        if (anchor && !anchor.hasAttribute('download')) {
+            ev.preventDefault();
+        }
+    }, true);
+
+    window.__APP_BUILD_VERSION__ = "26dd4bd371022d99638b3feae9eba730";
     var current = (window.__APP_BUILD_VERSION__ && window.__APP_BUILD_VERSION__ !== ("__BUILD_" + "VERSION__")) ? window.__APP_BUILD_VERSION__ : null;
     var busy = false;
     var updating = false;
@@ -5309,6 +5334,11 @@
         } catch (e) {}
 
         var doNav = function () {
+            // En iOS/iPad o PWA standalone: usar location.reload() SIN cambiar la URL con ?_v= para evitar que iOS abra Safari externo
+            if (isIOS || isStandalone) {
+                try { location.reload(); } catch (e) {}
+                return;
+            }
             try {
                 var u = new URL(location.href);
                 u.searchParams.set('_v', String(targetVersion || Date.now()).slice(0, 8));
@@ -5350,7 +5380,7 @@
     }
 
     function triggerForcedUpdate(targetVersion) {
-        if (updating) return;
+        if (updating || isNativeCapacitor) return;
         updating = true;
         var editingNow = isEditing();
         var waitSeconds = editingNow ? 30 : 2;
@@ -5377,8 +5407,9 @@
     window.__triggerForcedAppUpdate = triggerForcedUpdate;
 
     function check() {
-        if (busy || updating) return;
-        if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+        if (busy || updating || isNativeCapacitor) return;
+        if (typeof navigator !== 'undefined' && (navigator.webdriver || navigator.onLine === false)) return;
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
         busy = true;
         fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
             .then(function (r) { return r.ok ? r.json() : null; })
@@ -5392,10 +5423,12 @@
             })
             .catch(function () { busy = false; });
     }
-    check();
-    setInterval(check, 20000);
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
-    window.addEventListener('online', check);
+    if (!isNativeCapacitor) {
+        check();
+        setInterval(check, 20000);
+        document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+        window.addEventListener('online', check);
+    }
 })();
 </script>
 </body>

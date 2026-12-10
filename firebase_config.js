@@ -72,18 +72,36 @@
         let hubInitialSnapshotSeen = false;
         const _listenerErrors = {};
         const _listenerBlockedUntil = {};
+        const _listenerHardBlocked = {};
         const LISTENER_COOLDOWN_MS = 5 * 60 * 1000;
+        const TRANSIENT_COOLDOWN_MS = 30 * 1000;
         const isListenerInCooldown = function(key) {
             return Boolean(_listenerBlockedUntil[key] && Date.now() < _listenerBlockedUntil[key]);
+        };
+        const clearTransientListenerCooldowns = function() {
+            Object.keys(_listenerBlockedUntil).forEach(function(k) {
+                if (!_listenerHardBlocked[k]) {
+                    delete _listenerBlockedUntil[k];
+                    _listenerErrors[k] = 0;
+                }
+            });
+            if (Object.keys(_listenerBlockedUntil).length === 0) {
+                window._firestoreRealtimeDegraded = false;
+            }
         };
         const recordListenerFailure = function(key, err) {
             _listenerErrors[key] = (_listenerErrors[key] || 0) + 1;
             const msg = String((err && (err.message || err.code)) || err || '');
-            const isHardBlock = /blocked|failed-precondition|permission-denied|unavailable|aborted|transport|network/i.test(msg);
-            if (isHardBlock || _listenerErrors[key] >= 2) {
+            const isPermanentBlock = /blocked|failed-precondition|permission-denied/i.test(msg);
+            const isTransientTransport = /unavailable|aborted|transport|network/i.test(msg);
+            if (isPermanentBlock) {
+                _listenerHardBlocked[key] = true;
                 _listenerBlockedUntil[key] = Date.now() + LISTENER_COOLDOWN_MS;
                 window._firestoreRealtimeDegraded = true;
                 console.info(`[Firebase] Canal '${key}' en modo resiliente (polling activo; compatible con Brave Shields).`);
+            } else if (isTransientTransport || _listenerErrors[key] >= 2) {
+                _listenerBlockedUntil[key] = Date.now() + TRANSIENT_COOLDOWN_MS;
+                window._firestoreRealtimeDegraded = true;
             } else {
                 console.warn(`[Firebase] Listener ${key} interrumpido:`, msg);
             }
@@ -181,6 +199,189 @@
             } catch (e) {}
         }
 
+        // Gestión de ciclo de vida de red de Firestore:
+        // Evita errores ERR_NETWORK_IO_SUSPENDED / QUIC / 400 (SID expirado) al suspender PC, congelar pestaña o perder red.
+        const isAutomatedEnv = typeof navigator !== 'undefined' && Boolean(navigator.webdriver);
+        const canToggleNetwork = Boolean(db && typeof db.disableNetwork === 'function' && typeof db.enableNetwork === 'function');
+        let _networkPaused = false;
+        let _hiddenPauseTimer = null;
+        let _hiddenSince = 0;
+        let _lastHeartbeatTs = Date.now();
+        let _resumePromise = null;
+        let _networkToggleChain = Promise.resolve();
+
+        function isUserActivelyEditing() {
+            try {
+                const s = window.appState || {};
+                return Boolean(
+                    s.isEditingConsecutivo ||
+                    s.isEditingProveedores ||
+                    s.isEditingNominas ||
+                    s.isEditingGastosIndirectos ||
+                    s.isEditingVisualizacion ||
+                    s.isEditingOperacionesDetail ||
+                    s.activeOperacionesProjectId
+                );
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function reattachRealtimeListeners(clearTransient) {
+            if (clearTransient) clearTransientListenerCooldowns();
+            ensureRealtimeHubListener();
+            desiredColListeners.forEach(function(tbl) { ensureColListener(tbl); });
+        }
+
+        function pauseFirestoreNetwork() {
+            if (!canToggleNetwork || isAutomatedEnv || _networkPaused) return Promise.resolve();
+            _networkPaused = true;
+            window._firestoreNetworkPaused = true;
+            _networkToggleChain = _networkToggleChain.then(function() {
+                return db.disableNetwork().catch(function() {});
+            });
+            return _networkToggleChain;
+        }
+
+        function resumeFirestoreNetwork(forceRecycle, immediate) {
+            if (_hiddenPauseTimer) {
+                clearTimeout(_hiddenPauseTimer);
+                _hiddenPauseTimer = null;
+            }
+            if (!canToggleNetwork || isAutomatedEnv) {
+                reattachRealtimeListeners(true);
+                return Promise.resolve(true);
+            }
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                return Promise.resolve(false);
+            }
+            if (!_networkPaused && !forceRecycle) {
+                reattachRealtimeListeners(false);
+                return Promise.resolve(true);
+            }
+            if (_resumePromise) return _resumePromise;
+
+            const settleDelayMs = immediate ? 0 : 450;
+            _resumePromise = (async function() {
+                try {
+                    if (settleDelayMs > 0) {
+                        await new Promise(function(resolve) { setTimeout(resolve, settleDelayMs); });
+                    }
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        return false;
+                    }
+                    if (forceRecycle && !_networkPaused) {
+                        _networkToggleChain = _networkToggleChain.then(function() {
+                            return db.disableNetwork().catch(function() {});
+                        });
+                        await _networkToggleChain;
+                        await new Promise(function(resolve) { setTimeout(resolve, 150); });
+                    }
+                    _networkToggleChain = _networkToggleChain.then(function() {
+                        return db.enableNetwork().catch(function() {});
+                    });
+                    await _networkToggleChain;
+                    _networkPaused = false;
+                    window._firestoreNetworkPaused = false;
+                    _lastHeartbeatTs = Date.now();
+                    reattachRealtimeListeners(true);
+                    return true;
+                } finally {
+                    _resumePromise = null;
+                }
+            })();
+            return _resumePromise;
+        }
+
+        window.ensureFirestoreNetworkReady = function(opts) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                return Promise.resolve(false);
+            }
+            if (_resumePromise) return _resumePromise;
+            if (_networkPaused) {
+                return resumeFirestoreNetwork(false, Boolean(opts && opts.immediate));
+            }
+            return Promise.resolve(true);
+        };
+
+        window._fbLifecycleController = {
+            onOffline: function() {
+                pauseFirestoreNetwork();
+            },
+            onOnline: function() {
+                _lastHeartbeatTs = Date.now();
+                resumeFirestoreNetwork(false, false);
+            },
+            onFreeze: function() {
+                pauseFirestoreNetwork();
+            },
+            onResume: function() {
+                _lastHeartbeatTs = Date.now();
+                resumeFirestoreNetwork(true, false);
+            },
+            onVisibilityChange: function() {
+                if (typeof document === 'undefined') return;
+                if (document.visibilityState === 'hidden') {
+                    _hiddenSince = Date.now();
+                    if (_hiddenPauseTimer) clearTimeout(_hiddenPauseTimer);
+                    _hiddenPauseTimer = setTimeout(function() {
+                        _hiddenPauseTimer = null;
+                        if (document.visibilityState === 'hidden' && !isUserActivelyEditing()) {
+                            pauseFirestoreNetwork();
+                        }
+                    }, 90000);
+                } else if (document.visibilityState === 'visible') {
+                    if (_hiddenPauseTimer) {
+                        clearTimeout(_hiddenPauseTimer);
+                        _hiddenPauseTimer = null;
+                    }
+                    const nowTs = Date.now();
+                    const hiddenDuration = _hiddenSince ? (nowTs - _hiddenSince) : 0;
+                    const sleepGap = nowTs - _lastHeartbeatTs;
+                    _hiddenSince = 0;
+                    _lastHeartbeatTs = nowTs;
+                    if (_networkPaused) {
+                        resumeFirestoreNetwork(false, true);
+                    } else if (hiddenDuration > 60000 || sleepGap > 45000) {
+                        // Tras suspensión del equipo o pantalla bloqueada > 1 min, reciclar el WebChannel obsoleto
+                        resumeFirestoreNetwork(true, false);
+                    } else {
+                        reattachRealtimeListeners(false);
+                    }
+                }
+            },
+            onSleepCheckTick: function() {
+                const nowTs = Date.now();
+                const delta = nowTs - _lastHeartbeatTs;
+                _lastHeartbeatTs = nowTs;
+                if (delta > 45000 && typeof document !== 'undefined' && document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                    resumeFirestoreNetwork(true, false);
+                }
+            }
+        };
+
+        if (!window._fbLifecycleEventsBound && !isAutomatedEnv && typeof window !== 'undefined' && typeof document !== 'undefined') {
+            window._fbLifecycleEventsBound = true;
+            window.addEventListener('offline', function() {
+                if (window._fbLifecycleController) window._fbLifecycleController.onOffline();
+            });
+            window.addEventListener('online', function() {
+                if (window._fbLifecycleController) window._fbLifecycleController.onOnline();
+            });
+            document.addEventListener('freeze', function() {
+                if (window._fbLifecycleController) window._fbLifecycleController.onFreeze();
+            });
+            document.addEventListener('resume', function() {
+                if (window._fbLifecycleController) window._fbLifecycleController.onResume();
+            });
+            document.addEventListener('visibilitychange', function() {
+                if (window._fbLifecycleController) window._fbLifecycleController.onVisibilityChange();
+            });
+            setInterval(function() {
+                if (window._fbLifecycleController) window._fbLifecycleController.onSleepCheckTick();
+            }, 15000);
+        }
+
         // Interfaz de canal compatible con WebSockets y Firestore Realtime Hub
         const channelInterface = {
             state: 'joined',
@@ -189,6 +390,7 @@
                 if (type === 'broadcast' && filter.event) {
                     if (!broadcastHandlers[filter.event]) broadcastHandlers[filter.event] = [];
                     broadcastHandlers[filter.event].push(callback);
+                    ensureRealtimeHubListener();
                 } else if (type === 'postgres_changes' && filter.table) {
                     const tbl = filter.table;
                     if (!postgresChangeHandlers[tbl]) postgresChangeHandlers[tbl] = [];
@@ -220,27 +422,37 @@
 
                     // 2. Persistir en Firestore por documento único por tipo de evento
                     // Así, si se emite 'nominas_update' y luego 'nominas_lock_update', NUNCA se pisan entre sí
-                    if (db) {
-                        db.collection('sync').doc('evt_' + evt).set({
-                            event: evt,
-                            payload: payload,
-                            senderClientId: senderId,
-                            timestamp: nowTs
-                        }).catch(function() {});
+                    if (db && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                        const writeBroadcast = function() {
+                            db.collection('sync').doc('evt_' + evt).set({
+                                event: evt,
+                                payload: payload,
+                                senderClientId: senderId,
+                                timestamp: nowTs
+                            }).catch(function() {});
 
-                        // Respaldo para compatibilidad en el documento único anterior
-                        db.collection('sync').doc('realtime_hub').set({
-                            event: evt,
-                            payload: payload,
-                            senderClientId: senderId,
-                            timestamp: nowTs
-                        }).catch(function() {});
+                            // Respaldo para compatibilidad en el documento único anterior
+                            db.collection('sync').doc('realtime_hub').set({
+                                event: evt,
+                                payload: payload,
+                                senderClientId: senderId,
+                                timestamp: nowTs
+                            }).catch(function() {});
+                        };
+                        if (_networkPaused || _resumePromise) {
+                            resumeFirestoreNetwork(false, true).then(function(ready) {
+                                if (ready) writeBroadcast();
+                            }).catch(function() {});
+                        } else {
+                            writeBroadcast();
+                        }
                     }
                 }
                 return Promise.resolve({ error: null });
             },
             subscribe: function(callback) {
                 channelInterface.state = 'joined';
+                reattachRealtimeListeners(false);
                 if (typeof callback === 'function') callback('SUBSCRIBED');
                 return channelInterface;
             },
@@ -386,6 +598,12 @@
                         }
 
                         let localItems = _localStore.getCollection(collectionName);
+
+                        // Si la red de Firestore estaba pausada por inactividad en segundo plano y el navegador está en línea,
+                        // reanudar inmediatamente antes de ejecutar la lectura/escritura.
+                        if (db && (_networkPaused || _resumePromise) && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                            await resumeFirestoreNetwork(false, true);
+                        }
 
                         if (action === 'insert' || action === 'upsert') {
                             const inserted = [];

@@ -1125,7 +1125,7 @@ function switchTab(tabName) {
 
     if (history && history.replaceState) {
         try {
-            history.replaceState(null, '', '#' + tabName);
+            history.replaceState(null, '', window.location.pathname + window.location.search + '#' + tabName);
         } catch (e) {}
     }
     
@@ -1877,6 +1877,7 @@ async function startEditingVisualizacion() {
         if (appState.isEditingVisualizacion) {
             const freshTime = Date.now();
             if (appState.visualizacionLockedBy) appState.visualizacionLockedBy.timestamp = freshTime;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             broadcastVisualizacionLockState(true, currentUserName, currentUserId, freshTime);
             syncVisualizacionLockToCloud(true, currentUserName, currentUserId, freshTime);
         } else {
@@ -2437,6 +2438,7 @@ async function startEditingNominas() {
         if (appState.isEditingNominas) {
             const now = Date.now();
             if (appState.nominasLockedBy) appState.nominasLockedBy.timestamp = now;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             syncNominasLockToCloud(true, currentUserName, currentUserId, now, myClientId);
         } else {
             clearInterval(window._nominasLockHeartbeatTimer);
@@ -3467,6 +3469,7 @@ async function startEditingGastosIndirectos() {
         if (appState.isEditingGastosIndirectos) {
             const now = Date.now();
             if (appState.gastosIndirectosLockedBy) appState.gastosIndirectosLockedBy.timestamp = now;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             syncGastosIndirectosLockToCloud(true, currentUserName, currentUserId, now, myClientId);
         } else {
             clearInterval(window._gastosIndirectosLockHeartbeatTimer);
@@ -5821,6 +5824,7 @@ async function startEditingProveedores() {
         if (appState.isEditingProveedores) {
             const freshTime = Date.now();
             if (appState.proveedoresLockedBy) appState.proveedoresLockedBy.timestamp = freshTime;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             broadcastProveedoresLockState(true, currentUserName, currentUserId, freshTime);
             syncProveedoresLockToCloud(true, currentUserName, currentUserId, freshTime);
         } else {
@@ -11420,17 +11424,33 @@ function setupRealtimeSubscriptions() {
 
     if (!window._realtimeVisibilityBound) {
         window._realtimeVisibilityBound = true;
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-                if (typeof fetchCloudData === 'function') fetchCloudData();
-                if (window.chatRealtimeChannel && window.chatRealtimeChannel.state !== 'joined') {
+        let _wakeResyncTimer = null;
+        const scheduleWakeResync = (label, forceResubscribe, delayMs) => {
+            if (_wakeResyncTimer) clearTimeout(_wakeResyncTimer);
+            _wakeResyncTimer = setTimeout(async () => {
+                _wakeResyncTimer = null;
+                if (!window.isFirebaseActive || !window.isFirebaseActive()) return;
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+                if (document.visibilityState !== 'visible') return;
+                if (typeof window.ensureFirestoreNetworkReady === 'function') {
+                    const ready = await window.ensureFirestoreNetworkReady();
+                    if (!ready) return;
+                }
+                if (label) console.log(label);
+                if (forceResubscribe || (window.chatRealtimeChannel && window.chatRealtimeChannel.state !== 'joined')) {
                     if (typeof setupRealtimeSubscriptions === 'function') setupRealtimeSubscriptions();
                 }
+                if (typeof fetchCloudData === 'function') fetchCloudData();
+            }, delayMs);
+        };
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                scheduleWakeResync("⚡ [Tablet/Pantalla Activa]: Re-sincronizando chat y tareas en vivo...", false, 250);
             }
         });
         window.addEventListener('online', () => {
-            if (typeof fetchCloudData === 'function') fetchCloudData();
-            if (typeof setupRealtimeSubscriptions === 'function') setupRealtimeSubscriptions();
+            scheduleWakeResync("⚡ [Red Reconectada]: Restaurando conexión en vivo...", true, 550);
         });
     }
 
@@ -11438,6 +11458,8 @@ function setupRealtimeSubscriptions() {
         window._realtimeHeartbeatInterval = setInterval(async () => {
             try {
                 if (!window.isFirebaseActive || !window.isFirebaseActive()) return;
+                if (document.visibilityState !== 'visible') return;
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
                 // Si el canal websocket se desconectó o quedó en error, re-suscribir automáticamente
                 if (window.chatRealtimeChannel && (window.chatRealtimeChannel.state === 'closed' || window.chatRealtimeChannel.state === 'errored')) {
@@ -11632,6 +11654,7 @@ if (!window._collabEditingEventsBound) {
 
 async function fetchCloudData() {
     if (!window.isFirebaseActive()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (window._fetchCloudDataInFlight) return window._fetchCloudDataInFlight;
     const nowFetchTs = Date.now();
     if (nowFetchTs - (window._lastFetchCloudDataAt || 0) < 2000) return;
@@ -11640,6 +11663,10 @@ async function fetchCloudData() {
     
     window._fetchCloudDataInFlight = (async () => {
     try {
+        if (typeof window.ensureFirestoreNetworkReady === 'function') {
+            const netReady = await window.ensureFirestoreNetworkReady();
+            if (!netReady) return;
+        }
         // Cargar perfiles exclusivamente desde Firebase (profiles)
         const { data: profilesRaw } = await client.from('profiles').select('*');
         const profiles = dedupeProfilesByEmail(profilesRaw || []);
@@ -12003,25 +12030,10 @@ function updateAssigneeDropdown(profiles) {
     }
 }
 
-// Reconexión y re-sincronización automática para Tablets (iPad/Android) al desbloquear pantalla
-document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && window.isFirebaseActive()) {
-        console.log("⚡ [Tablet/Pantalla Activa]: Re-sincronizando chat y tareas en vivo...");
-        fetchCloudData();
-    }
-});
-
-window.addEventListener('online', () => {
-    if (window.isFirebaseActive()) {
-        console.log("⚡ [Red Reconectada]: Restaurando conexión en vivo...");
-        setupRealtimeSubscriptions();
-        fetchCloudData();
-    }
-});
-
-// Sincronización periódica en segundo plano (compatible también con modo resiliente de Brave Shields)
+// Sincronización periódica en segundo plano (compatible también con modo resiliente de Brave Shields;
+// la reconexión al volver a la pestaña o recuperar red se gestiona de forma unificada en setupRealtimeSubscriptions)
 setInterval(() => {
-    if (window.isFirebaseActive() && document.visibilityState === 'visible') {
+    if (window.isFirebaseActive() && document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         fetchCloudData();
     }
 }, 10000);
@@ -17075,6 +17087,7 @@ if (typeof window !== 'undefined' && !window._operacionesLockHeartbeatStarted) {
                     if (locks[k]) locks[k].timestamp = myLock.timestamp;
                 });
                 saveOperacionesLocksMapToLocal();
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
                 // Sincronizar timestamp fresco a la nube para que nunca expire mientras el usuario sigue adentro
                 if (typeof window.syncOperacionesProjectLocksToCloud === 'function') {
                     try {
@@ -17149,6 +17162,7 @@ async function checkLiveDeploymentVersion() {
     window.checkLiveDeploymentVersion = checkLiveDeploymentVersion;
     if (_checkingLiveDeploy) return;
     if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+    if (location.protocol === 'capacitor:' || location.protocol === 'file:' || Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform())) return;
     _checkingLiveDeploy = true;
     try {
         const appScript = document.querySelector('script[src*="app.js?v="]');
