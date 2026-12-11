@@ -1813,4 +1813,90 @@ test("22. Gastos Indirectos: Bloqueo estricto - '+ Añadir Gasto Indirecto' y ce
   await expect(page.locator("#excel-gastos-indirectos-totals-row")).toContainText("$3,000.00");
 });
 
+test("Control de Proveedores conserva la fecha original de creación del expediente y nunca la sustituye por la fecha de hoy", async ({ page }) => {
+  await openAppAsAdmin(page);
+
+  await page.evaluate(() => {
+    window.appState.operacionesProyectos = [
+      {
+        id: 'RDP2611192-F',
+        consecutivo: 'RDP2611192-F',
+        numConsecutivo: 'RDP2611192-F',
+        numProyecto: 'RDP2611192-F',
+        fechaInicio: '2026-11-24',
+        fechaInicioDisplay: '24/11/2026',
+        numFactura: 'FE-512',
+        factura: 'FE-512',
+        estatus: 'CERRADO',
+        archivado: true,
+        generado: true,
+        proveedoresClaves: [
+          { proveedor: 'RAMA MULTIMODAL S DE RL DE CV', facturaNum: '629', concepto: 'Coordinacion Logistica', cantidad: 1, unitario: 61000, retencionIvaPct: 4, estatus: 'PENDIENTE', p: 'PENDIENTE' }
+        ]
+      },
+      {
+        id: 'RDP2611189-F',
+        consecutivo: 'RDP2611189-F',
+        numConsecutivo: 'RDP2611189-F',
+        numProyecto: 'RDP2611189-F',
+        fechaInicioDisplay: '19/11/2026',
+        numFactura: 'FE-507',
+        factura: 'FE-507',
+        estatus: 'CERRADO',
+        archivado: true,
+        generado: true,
+        proveedoresClaves: [
+          { proveedor: 'RAMA MULTIMODAL S DE RL DE CV', facturaNum: '620', concepto: 'Coordinacion Logistica', cantidad: 1, unitario: 40000, retencionIvaPct: 4, estatus: 'PENDIENTE', p: 'PENDIENTE' }
+        ]
+      },
+      {
+        id: 'RDP2611100-F',
+        consecutivo: 'RDP2611100-F',
+        numConsecutivo: 'RDP2611100-F',
+        numProyecto: 'RDP2611100-F',
+        numFactura: 'FE-500',
+        estatus: 'CERRADO',
+        archivado: true,
+        generado: true,
+        proveedoresClaves: [
+          { proveedor: 'PROVEEDOR SIN FECHA', facturaNum: '600', concepto: 'Maniobras', cantidad: 1, unitario: 1000, estatus: 'PENDIENTE', p: 'PENDIENTE' }
+        ]
+      }
+    ];
+    window.appState.proveedores = [];
+    window.appState.proveedorStatusFilter = 'PENDIENTE';
+    window.syncAllOperacionesToProveedores();
+    window.switchAdminFicha('proveedores');
+    window.renderProveedores();
+  });
+
+  await page.waitForTimeout(200);
+
+  const row192 = page.locator("#tbody-proveedores tr", { hasText: "RDP2611192-F" });
+  const row189 = page.locator("#tbody-proveedores tr", { hasText: "RDP2611189-F" });
+  const row100 = page.locator("#tbody-proveedores tr", { hasText: "RDP2611100-F" });
+
+  await expect(row192).toContainText("24/11/2026");
+  await expect(row189).toContainText("19/11/2026");
+  const row100DateCell = await row100.locator("td").nth(2).innerText();
+  expect(row100DateCell.trim()).toBe("-");
+
+  // Verificar que al crear un nuevo expediente se guarda fechaCreacion + fechaInicio locales
+  const newProjDates = await page.evaluate(async () => {
+    await window.openNuevoProyectoModal();
+    const d = window.appState.draftOperacionesProject;
+    const expectedIso = window.getLocalDateIso();
+    return {
+      expectedIso,
+      fechaCreacion: d?.fechaCreacion,
+      fechaInicio: d?.fechaInicio,
+      fechaInicioDisplay: d?.fechaInicioDisplay
+    };
+  });
+  expect(newProjDates.fechaCreacion).toBe(newProjDates.expectedIso);
+  expect(newProjDates.fechaInicio).toBe(newProjDates.expectedIso);
+  expect(newProjDates.fechaInicioDisplay).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+});
+
+
 

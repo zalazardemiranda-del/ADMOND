@@ -5392,6 +5392,79 @@ function syncProjectToProveedores(p) {
 }
 window.syncProjectToProveedores = syncProjectToProveedores;
 
+function getLocalDateIso(dateObj = new Date()) {
+    const d = (dateObj instanceof Date && !isNaN(dateObj.getTime())) ? dateObj : new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+window.getLocalDateIso = getLocalDateIso;
+
+function formatIsoDateToDisplay(isoStr) {
+    if (!isoStr) return '';
+    const m = String(isoStr).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) {
+        return `${m[3].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[1]}`;
+    }
+    return String(isoStr).trim();
+}
+window.formatIsoDateToDisplay = formatIsoDateToDisplay;
+
+function normalizeOperacionesDateToIso(val) {
+    if (!val) return '';
+    const s = String(val).trim();
+    if (!s || s === '-' || s.toLowerCase() === 'mm/dd/yyyy') return '';
+    // ISO con hora (ej. createdAt): convertir a fecha local para evitar desfase UTC después de las 18:00
+    if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+        const parsed = new Date(s);
+        if (!isNaN(parsed.getTime())) return getLocalDateIso(parsed);
+    }
+    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (isoMatch) {
+        return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmyMatch) {
+        return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    return '';
+}
+window.normalizeOperacionesDateToIso = normalizeOperacionesDateToIso;
+
+function getOperacionesProjectCreationDate(p) {
+    if (!p) return '';
+    const directCandidates = [
+        p.fechaCreacion,
+        p.fechaInicio,
+        p.fechaInicioDisplay,
+        p.fechaEmision,
+        p.fecha,
+        p.infoViaje && p.infoViaje.fecha,
+        p.createdAt
+    ];
+    for (const raw of directCandidates) {
+        const iso = normalizeOperacionesDateToIso(raw);
+        if (iso) return iso;
+    }
+    // Respaldo: si el expediente no tiene fecha propia, intentar recuperarla de su renglón en Consecutivo
+    const projKeys = [p.numProyecto, p.consecutivo, p.numConsecutivo, p.id]
+        .filter(Boolean)
+        .map(k => String(k).trim().toLowerCase());
+    if (projKeys.length > 0 && Array.isArray(appState.consecutivo)) {
+        const matchRow = appState.consecutivo.find(c =>
+            c && c.referenciaOp && projKeys.includes(String(c.referenciaOp).trim().toLowerCase())
+        );
+        if (matchRow && matchRow.fechaEmision) {
+            const iso = normalizeOperacionesDateToIso(matchRow.fechaEmision);
+            if (iso) return iso;
+        }
+    }
+    // Nunca inventar la fecha de hoy para expedientes existentes
+    return '';
+}
+window.getOperacionesProjectCreationDate = getOperacionesProjectCreationDate;
+
 function syncAllOperacionesToProveedores(preferCloudOps = false) {
     window.syncAllOperacionesToProveedores = syncAllOperacionesToProveedores;
     if (appState.isEditingProveedores) return;
@@ -5569,7 +5642,7 @@ function syncAllOperacionesToProveedores(preferCloudOps = false) {
                     facturaProveedor: facturaProveedor,
                     facturaNum: facturaProveedor,
                     proveedor: provName || (p.proveedor || '-'),
-                    fecha: p.fecha || (p.infoViaje && p.infoViaje.fecha) || new Date().toISOString().split('T')[0],
+                    fecha: getOperacionesProjectCreationDate(p),
                     fechaPago: savedFechaPago,
                     archivado: Boolean(p.archivado || p.estatus === 'CERRADO'),
                     servicio: savedServicio,
@@ -15148,19 +15221,18 @@ function syncAllOperacionesToConsecutivo() {
                 const ivaVal = (row.iva !== undefined && row.iva !== null && row.iva !== '') ? Number(row.iva) : (subVal > 0 ? Math.round(subVal * 0.16 * 100) / 100 : 0);
                 const totVal = (row.total !== undefined && row.total !== null && row.total !== '') ? Number(row.total) : (subVal + ivaVal);
                 const isLavado = (row.servicio && row.servicio.toLowerCase().includes('lavado')) || ref.includes('-L');
-                const defDisplay = (() => {
-                    const d = new Date();
-                    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
-                })();
-                const inicioDisplay = row.fechaEmision ? row.fechaEmision.split('-').reverse().map(x => x.padStart(2, '0')).join('/') : defDisplay;
+                const inicioIso = normalizeOperacionesDateToIso(row.fechaEmision) || getLocalDateIso();
+                const inicioDisplay = formatIsoDateToDisplay(inicioIso);
                 const newOp = {
                     id: ref,
                     consecutivo: ref,
                     numConsecutivo: ref,
                     numProyecto: ref,
                     _autoCreatedFromConsecutivo: true,
-                    fechaInicio: row.fechaEmision || new Date().toISOString().split('T')[0],
+                    fechaCreacion: inicioIso,
+                    fechaInicio: inicioIso,
                     fechaInicioDisplay: inicioDisplay,
+                    createdAt: new Date().toISOString(),
                     cliente: row.cliente || '',
                     nombreCliente: row.cliente || '',
                     numOC: row.folioCliente || '',
@@ -16041,7 +16113,7 @@ function mergeOperacionesProjects(cloudList, forceRealtime = false) {
             const localClearedOc = local._ocCleared === true && !String(local.numOC || '').trim();
             const isOcCleared = cloudClearedOc || (localClearedOc && !cloudHasRealOc);
 
-            ['numFactura', 'factura', 'numOC', 'cliente', 'nombreCliente', 'tipoProyecto', 'servicioName', 'fechaInicio', 'fechaInicioDisplay', 'estatus'].forEach(f => {
+            ['numFactura', 'factura', 'numOC', 'cliente', 'nombreCliente', 'tipoProyecto', 'servicioName', 'fechaCreacion', 'fechaInicio', 'fechaInicioDisplay', 'createdAt', 'estatus'].forEach(f => {
                 if (f === 'estatus' && merged.archivado === true) {
                     merged.estatus = 'CERRADO';
                     return;
@@ -16401,15 +16473,17 @@ function cleanOperacionesLegacyData(proyectos) {
         }
     }
 
-    // 2. Normalizar fechaInicioDisplay en formato estándar DD/MM/YYYY
+    // 2. Normalizar fechaCreacion, fechaInicio y fechaInicioDisplay sin sustituir por la fecha actual
     const normalizeFechaDisplay = (p) => {
         if (!p) return;
-        if (p.fechaInicio) {
-            const parts = String(p.fechaInicio).split('-');
-            if (parts.length === 3) {
-                p.fechaInicioDisplay = `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
-                return;
-            }
+        const resolvedIso = normalizeOperacionesDateToIso(
+            p.fechaCreacion || p.fechaInicio || p.fechaInicioDisplay || p.fechaEmision || p.fecha || (p.infoViaje && p.infoViaje.fecha) || p.createdAt
+        );
+        if (resolvedIso) {
+            if (!p.fechaInicio) p.fechaInicio = resolvedIso;
+            if (!p.fechaCreacion) p.fechaCreacion = resolvedIso;
+            p.fechaInicioDisplay = formatIsoDateToDisplay(resolvedIso);
+            return;
         }
         if (p.fechaInicioDisplay) {
             const parts = String(p.fechaInicioDisplay).split('/');
@@ -16472,7 +16546,7 @@ function cleanOperacionesLegacyData(proyectos) {
                 merged.fechaArchivadoDisplay = existing.fechaArchivadoDisplay || p.fechaArchivadoDisplay || new Date().toLocaleDateString('es-MX');
             }
 
-            ['numFactura', 'factura', 'numOC', 'cliente', 'nombreCliente', 'tipoProyecto', 'servicioName', 'fechaInicio', 'fechaInicioDisplay', 'estatus'].forEach(f => {
+            ['numFactura', 'factura', 'numOC', 'cliente', 'nombreCliente', 'tipoProyecto', 'servicioName', 'fechaCreacion', 'fechaInicio', 'fechaInicioDisplay', 'createdAt', 'estatus'].forEach(f => {
                 if (f === 'estatus' && merged.archivado === true) {
                     merged.estatus = 'CERRADO';
                     return;
@@ -17445,7 +17519,7 @@ function confirmClearGhostData() {
 
 function getOperacionesProjectDateValue(p) {
     if (!p) return 0;
-    const cleanStr = String(p.fechaInicio || p.fechaInicioDisplay || '').trim();
+    const cleanStr = String(p.fechaCreacion || p.fechaInicio || p.fechaInicioDisplay || '').trim();
     if (/^\d{4}-\d{2}-\d{2}/.test(cleanStr)) {
         const t = new Date(cleanStr.slice(0, 10)).getTime();
         if (!isNaN(t)) return t;
@@ -18369,6 +18443,21 @@ async function saveEditingOperacionesProject() {
             p.numProyecto = atomicFolio;
             p.id = atomicFolio;
         }
+    }
+    // Preservar fecha de creación original del expediente (solo asignar si es un borrador nuevo sin fecha)
+    const existingCreationIso = normalizeOperacionesDateToIso(p.fechaCreacion || p.fechaInicio || p.fechaInicioDisplay || p.createdAt);
+    if (existingCreationIso) {
+        p.fechaCreacion = existingCreationIso;
+        p.fechaInicio = existingCreationIso;
+        p.fechaInicioDisplay = formatIsoDateToDisplay(existingCreationIso);
+    } else if (wasNewDraft) {
+        const localToday = getLocalDateIso();
+        p.fechaCreacion = localToday;
+        p.fechaInicio = localToday;
+        p.fechaInicioDisplay = formatIsoDateToDisplay(localToday);
+    }
+    if (!p.createdAt && wasNewDraft) {
+        p.createdAt = new Date().toISOString();
     }
     p.generado = true;
     p.isNewProject = false;
@@ -21738,6 +21827,21 @@ async function generarProyectoOperaciones() {
             p.id = cleanCons;
         }
         if (clienteVal) { p.cliente = clienteVal; p.nombreCliente = clienteVal; }
+        // Preservar fecha de creación original del expediente (solo asignar si es un borrador nuevo sin fecha)
+        const existingCreationIso = normalizeOperacionesDateToIso(p.fechaCreacion || p.fechaInicio || p.fechaInicioDisplay || p.createdAt);
+        if (existingCreationIso) {
+            p.fechaCreacion = existingCreationIso;
+            p.fechaInicio = existingCreationIso;
+            p.fechaInicioDisplay = formatIsoDateToDisplay(existingCreationIso);
+        } else if (wasNewDraft) {
+            const localToday = getLocalDateIso();
+            p.fechaCreacion = localToday;
+            p.fechaInicio = localToday;
+            p.fechaInicioDisplay = formatIsoDateToDisplay(localToday);
+        }
+        if (!p.createdAt && wasNewDraft) {
+            p.createdAt = new Date().toISOString();
+        }
         p.generado = true;
         p.isNewProject = false;
         p.isDraft = false;
@@ -21783,9 +21887,8 @@ async function openNuevoProyectoModal() {
         return;
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    const todayParts = todayStr.split('-');
-    const todayDisplay = `${todayParts[2].padStart(2, '0')}/${todayParts[1].padStart(2, '0')}/${todayParts[0]}`;
+    const todayStr = getLocalDateIso();
+    const todayDisplay = formatIsoDateToDisplay(todayStr);
 
     const initTipo = 'servicio_local';
     const initConsecutivo = generateProjectConsecutivo(initTipo);
@@ -21793,8 +21896,10 @@ async function openNuevoProyectoModal() {
     const newProject = {
         id: initConsecutivo,
         numProyecto: initConsecutivo,
+        fechaCreacion: todayStr,
         fechaInicio: todayStr,
         fechaInicioDisplay: todayDisplay,
+        createdAt: new Date().toISOString(),
         factura: '',
         numFactura: '',
         numOC: '',
